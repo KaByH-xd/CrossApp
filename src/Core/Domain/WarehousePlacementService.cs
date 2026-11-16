@@ -26,12 +26,12 @@ public sealed class WarehousePlacementService
         ArgumentNullException.ThrowIfNull(product);
 
         if (_warehouseByProduct.TryGetValue(product.Id, out string? current))
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Товар {product.Id} уже розміщений на складі {current}");
 
         int count = _productsByWarehouse.TryGetValue(warehouse.Id, out HashSet<string>? set) ? set.Count : 0;
         if (count >= MaxProductsPerWarehouse)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Склад {warehouse.Id} заповнений: уже {count} із {MaxProductsPerWarehouse} товарів, " +
                 $"товар {product.Id} додати не можна");
 

@@ -121,7 +121,7 @@ internal static class EventsDemo
         string? importPath = args.FirstOrDefault(a =>
                 a.EndsWith(".csv", StringComparison.OrdinalIgnoreCase) ||
                 a.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-            ?? FindUp(Path.Combine("data", "sample.csv"));
+            ?? DataFiles.FindUp(Path.Combine("data", "sample.csv")); // спільний пошук (з лабораторної 8)
 
         if (importPath is null || !File.Exists(importPath))
         {
@@ -146,20 +146,5 @@ internal static class EventsDemo
 
         if (store is CachingCatalogStore cache)
             Console.WriteLine($"Кеш: влучань {cache.Hits}, промахів {cache.Misses}");
-    }
-
-    // Шукає відносний шлях у поточному каталозі та вище від каталогу збірки (запуск і з кореня, і з IDE).
-    private static string? FindUp(string relativePath)
-    {
-        if (File.Exists(relativePath))
-            return Path.GetFullPath(relativePath);
-
-        for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            string candidate = Path.Combine(dir.FullName, relativePath);
-            if (File.Exists(candidate))
-                return candidate;
-        }
-        return null;
     }
 }

@@ -33,7 +33,7 @@ public sealed class Warehouse
         if (string.IsNullOrWhiteSpace(newLocation))
             throw new ArgumentException("Нове розташування не може бути порожнім", nameof(newLocation));
         if (string.Equals(Location, newLocation.Trim(), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Склад {Id} уже розташований за адресою '{Location}'");
 
         Location = newLocation.Trim();

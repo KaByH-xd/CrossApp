@@ -39,6 +39,114 @@ public sealed class CatalogService(ICatalogStore store, params INotificationSink
         return product;
     }
 
+    /// <summary>
+    /// Лабораторна 8: товар із заданим артикулом (SKU) — так приходять записи прайсу й постачань.
+    /// Зайнятий артикул — порушення бізнес-правила (DomainException), а не збій сховища.
+    /// </summary>
+    public Product Add(string id, string name, string unit, int quantity, decimal price = 0m, string? note = null)
+    {
+        Product product = Product.Create(id, name, price, quantity, note, unit); // аргументи → ArgumentException
+        if (_store.GetById(product.Id) is not null)
+            throw new DomainException($"Товар з артикулом {product.Id} уже є в каталозі");
+        _store.Add(product);
+        OnChanged(product, CatalogChangeKind.Added, quantity);
+        return product;
+    }
+
+    // ═════════════ Лабораторна 8: асинхронний імпорт ═════════════
+    // Асинхронна лише межа введення-виведення (importer.LoadAsync / StreamAsync); сховище тижня 5
+    // лишається синхронним (у пам'яті або локальний кеш) — асинхронним його зробить EF Core на тижні 11.
+
+    /// <summary>
+    /// Імпорт прайсу/постачання: імпортер приходить параметром (ручний DI тижня 5), подія Changed
+    /// піднімається для кожного доданого запису (тиждень 6). Повертає кількість доданих записів.
+    /// Повторний імпорт того самого файлу нічого не дублює (ідемпотентність): наявні id пропускаються.
+    /// </summary>
+    public Task<int> ImportAsync(ICatalogImporter importer, string path, CancellationToken ct = default) =>
+        ImportAsync(importer, path, progress: null, ct);
+
+    /// <summary>Те саме з повідомленням про хід (додаткове завдання 3): відсотки 0..100 оброблених записів.</summary>
+    public async Task<int> ImportAsync(ICatalogImporter importer, string path, IProgress<int>? progress,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(importer);
+
+        IReadOnlyList<Product> items = await importer.LoadAsync(path, ct); // ct іде далі — у файлове читання
+        var added = 0;
+        var lastPercent = -1;
+        for (var i = 0; i < items.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested(); // скасування між записами: уже додані лишаються, решта — ні
+            if (TryAddImported(items[i]))
+                added++;
+
+            int percent = (i + 1) * 100 / items.Count;
+            if (percent != lastPercent)
+            {
+                progress?.Report(percent);
+                lastPercent = percent;
+            }
+        }
+        if (items.Count == 0)
+            progress?.Report(100);
+        return added;
+    }
+
+    /// <summary>
+    /// Додаткове завдання 1: потоковий імпорт через IAsyncEnumerable — записи додаються в міру розбору файлу.
+    /// Токен передається ЛИШЕ через WithCancellation: до параметра імпортера його доставляє [EnumeratorCancellation].
+    /// <paramref name="processed"/> отримує кількість уже оброблених записів (загальна кількість наперед невідома).
+    /// </summary>
+    public async Task<int> ImportStreamAsync(ICatalogImporter importer, string path, IProgress<int>? processed = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(importer);
+
+        var added = 0;
+        var count = 0;
+        await foreach (Product item in importer.StreamAsync(path).WithCancellation(ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (TryAddImported(item))
+                added++;
+            processed?.Report(++count);
+        }
+        return added;
+    }
+
+    /// <summary>
+    /// Додаткове завдання 2: зв'язані токени — імпорт зупиняє і користувач (<paramref name="ct"/>, Ctrl+C),
+    /// і власний тайм-аут. Якщо спрацював саме тайм-аут, викликач отримує TimeoutException
+    /// (з OperationCanceledException у InnerException), а не «скасовано користувачем».
+    /// </summary>
+    public async Task<int> ImportWithTimeoutAsync(ICatalogImporter importer, string path, TimeSpan timeout,
+        IProgress<int>? progress = null, CancellationToken ct = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        try
+        {
+            return await ImportAsync(importer, path, progress, linked.Token);
+        }
+        catch (OperationCanceledException ex) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Імпорт {Path.GetFileName(path)} не завершився за {timeout.TotalMilliseconds:0} мс.", ex);
+        }
+    }
+
+    // Ідемпотентність імпорту: запис з уже наявним id пропускається, події для нього немає.
+    private bool TryAddImported(Product item)
+    {
+        if (_store.GetById(item.Id) is not null)
+            return false;
+        _store.Add(item);
+        OnChanged(item, CatalogChangeKind.Added, item.Quantity);
+        return true;
+    }
+
     public void Receive(string id, int quantity)
     {
         Product product = GetOrThrow(id);
@@ -67,7 +175,7 @@ public sealed class CatalogService(ICatalogStore store, params INotificationSink
     {
         Product product = GetOrThrow(id);
         if (product.Quantity > 0)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Не можна видалити товар {product.Id}: залишок {product.Quantity} має бути нульовим");
         if (!_store.Remove(product.Id))
             return; // запис уже зник зі сховища — зміни не сталося, сповіщати нема про що
@@ -90,5 +198,5 @@ public sealed class CatalogService(ICatalogStore store, params INotificationSink
     public IReadOnlyList<Product> Search(Func<Product, bool> predicate) => FindAll(predicate);
 
     private Product GetOrThrow(string id) =>
-        _store.GetById(id) ?? throw new InvalidOperationException($"Немає запису з id={id}.");
+        _store.GetById(id) ?? throw new DomainException($"Немає запису з id={id}.");
 }

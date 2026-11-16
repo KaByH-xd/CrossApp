@@ -32,7 +32,7 @@ public static class SampleData
 
             // ── погонні метри (м) ──
             Product.Create("P-010", "Кабель UTP cat6", 1.20m, 1000, "бухта 305 м", unit: "м"),
-            Product.Create("P-011", "Кабель живлення ПВС 3×1.5", 2.80m, 250, unit: "м"),
+            Product.Create("P-011", "Кабель живлення ПВС 3×1.5", 2.80m, 300, unit: "м"),
             Product.Create("P-012", "Гофротруба 20 мм", 0.90m, 150, unit: "м"),
             Product.Create("P-013", "Кабель-канал 25×16", 3.50m, 9, unit: "м"),
 

@@ -9,12 +9,15 @@
 Проєкт складається з двох частин[cite: 2]:
 * `Cli` — консольна точка входу.
 * `Core` — бібліотека класів спільної логіки[cite: 2]. 
+* `tests/Core.Tests` — модульні тести xUnit (лабораторна 8); посилається лише на `Core`, не на `Cli`.
 Згідно з домовленістю на семестр, у `Core` будуть розміщені наступні каталоги: `Core/Dto` (формати даних), `Core/Domain` (сутності з поведінкою) та `Core/Storage` (реалізації сховищ)[cite: 2].
 
 ## Команди
 * Збірка: `dotnet build`[cite: 1, 3]
 * Запуск за замовчуванням: `dotnet run --project src/Cli -f net10.0` (звіт `report-top`; інші підкоманди — розділ «лабораторна 7»)[cite: 1, 3]
 * Базова публікація: `dotnet publish src/Cli -c Release -r win-x64`[cite: 1, 3]
+* Тести: `dotnet test` (усі тести Core; деталі й перевірка скасування — розділ «лабораторна 8»)
+* Асинхронний імпорт прайсу: `dotnet run --project src/Cli -f net10.0 -- import` або `-- --file`
 
 ## Доменна модель (лабораторна 4)
 Каталог `src/Core/Domain` містить сутності з поведінкою; records із `Core/Dto` лишаються форматом даних (DTO).
@@ -34,21 +37,21 @@
 2. Назва не порожня (`ArgumentException`, `Create`).
 3. Ціна не від'ємна (`ArgumentOutOfRangeException`, `Create`, `ChangePrice`).
 4. Початковий залишок не від'ємний (`ArgumentOutOfRangeException`, `Create`).
-5. Кількість приходу/видачі більша за нуль (`ArgumentOutOfRangeException`, `RegisterArrival`, `Issue`).
-6. Не видати більше, ніж є на складі (`InvalidOperationException`, `Issue`).
-7. Залишок не переповнює `int` (`InvalidOperationException`, `RegisterArrival`).
-8. Операції (прихід, видача, зміна ціни) лише для статусу `Active` (`InvalidOperationException`).
-9. Допустимі переходи статусів: `Active ↔ Suspended`, будь-який → `Discontinued`; зі `Discontinued` виходу немає (`InvalidOperationException`, `ChangeStatus`).
+5. Кількість приходу/видачі не від'ємна (`ArgumentOutOfRangeException`) і не дорівнює нулю — правило складу «кількість не може бути 0» (`DomainException`, лабораторна 8; `RegisterArrival`, `Issue`).
+6. Не видати більше, ніж є на складі (`DomainException`, `Issue`).
+7. Залишок не переповнює `int` (`DomainException`, `RegisterArrival`).
+8. Операції (прихід, видача, зміна ціни) лише для статусу `Active` (`DomainException`).
+9. Допустимі переходи статусів: `Active ↔ Suspended`, будь-який → `Discontinued`; зі `Discontinued` виходу немає (`DomainException`, `ChangeStatus`).
 10. Статус `FromDto` має бути відомим значенням (`ArgumentException`).
 15. Одиниця виміру (`Unit`, лабораторна 7) не порожня (`ArgumentException`, `Create`); за замовчуванням `шт`, для старих файлів без одиниці `FromDto` теж підставляє `шт`.
 
 **Warehouse**
 11. Id, назва й розташування не порожні (`ArgumentException`, `Create`, `Relocate`).
-12. Не переносити склад на ту саму адресу (`InvalidOperationException`, `Relocate`).
+12. Не переносити склад на ту саму адресу (`DomainException`, `Relocate`).
 
 **WarehousePlacementService**
-13. На складі не більше N різних товарів (`InvalidOperationException`, `Place`).
-14. Один товар зберігається лише на одному складі (`InvalidOperationException`, `Place`).
+13. На складі не більше N різних товарів (`DomainException`, `Place`).
+14. Один товар зберігається лише на одному складі (`DomainException`, `Place`).
 
 Чому правила 13–14 винесені в сервіс: жодна сутність не знає про інші екземпляри, а перевірка потребує списку всіх розміщень.
 Якби `Warehouse` тримав посилання на всі товари, виник би зв'язок «усі з усіма» й дублювання стану.
@@ -328,6 +331,169 @@ select new GroupSummary(g.Key, g.Count(), total)
 3. `-- report-low --empty` і `-- report-sum --empty` не падають.
 4. Кожен звіт повертає DTO (`StockLine`, `GroupSummary`, `StockValueLine`, `MovementLine`, `MovementSummary`) або кортеж, а не `Product`.
 5. `AsParallel` у проєкті немає.
+
+## async/await, скасування, доменні винятки, unit-тести Core (лабораторна 8)
+Варіант «Склад»: асинхронний імпорт прайсу/постачання (`data/price.json`, 17 записів) і `DomainException` «кількість не може бути 0».
+
+Нові/змінені файли:
+* `src/Core/DomainException.cs` (нове) — порушення бізнес-правила; `src/Core/Storage/StorageException.cs` (нове) — технічна помилка сховища/формату з `InnerException`.
+* `src/Core/Abstractions/ICatalogImporter.cs` (нове) — асинхронний контракт: `LoadAsync(path, ct)` і потоковий `StreamAsync(path, ct)`.
+* `src/Core/Storage/JsonCatalogImporter.cs` (нове) — `FileStream(useAsync: true)` + `JsonSerializer.DeserializeAsync` / `DeserializeAsyncEnumerable`; перевантаження з `Stream` (для тестів без диска).
+* `src/Core/Services/CatalogService.cs` (змінено) — `ImportAsync` (з `IProgress<int>` і без), `ImportStreamAsync`, `ImportWithTimeoutAsync`, `Add(id, name, unit, quantity, price)` із заданим артикулом.
+* `src/Core/Domain/Product.cs`, `Warehouse.cs`, `WarehousePlacementService.cs`, `CatalogService.cs` (змінено) — бізнес-правила кидають `DomainException` замість `InvalidOperationException`; нульова кількість приходу/видачі → `DomainException`.
+* `src/Core/Storage/FileCatalogStore.cs` (змінено) — пошкоджений JSON → `StorageException` (було `InvalidOperationException`); `src/Core/Import/DomainConverter.cs`, `src/Cli/MovementsDemo.cs` перехоплюють `DomainException`.
+* `src/Cli/Program.cs` (змінено) — top-level `await`, `Console.CancelKeyPress`, `--cancel-after`, `--timeout`, `--stream`, `--delay`, `--big`, окремі `catch` для скасування, тайм-ауту, доменної і технічної помилок.
+* `src/Cli/Import/ConsoleProgress.cs`, `src/Cli/Import/SlowCatalogImporter.cs`, `src/Cli/DataFiles.cs` (нові) — відсотки в консолі, імітація повільного джерела для демонстрації, спільний пошук файлів `data/`.
+* `data/price.json` (17 записів прайсу), `data/price-broken.json` (запис 3 з від'ємною ціною) — нові.
+* `tests/Core.Tests/` (нове) — `CatalogServiceTests.cs`, `ReportServiceTests.cs`, `ImportTests.cs`, `TestData.cs`, `Fakes/FakeImporters.cs`.
+
+### Як запустити тести
+```
+dotnet test
+```
+Проєкт `tests/Core.Tests` (xUnit, `net10.0`) є в `CrossApp.slnx` і посилається лише на `src/Core/Core.csproj`.
+Покриття (додаткове 4): `dotnet test --collect:"XPlat Code Coverage"` → `tests/Core.Tests/TestResults/<guid>/coverage.cobertura.xml` (каталог ігнорується git).
+
+### Як перевірити скасування та помилки
+| Команда (`dotnet run --project src/Cli -f net10.0 -- …`) | Очікуваний результат |
+|---|---|
+| `--file` | `Імпортовано записів: 17` (повторний запуск — `0`, імпорт ідемпотентний), далі звіт `report-top` по файловому сховищу |
+| `import` | імпорт `data/price.json` у сховище в пам'яті, відсотки прогресу, `Імпортовано записів: 17` |
+| `import --delay=200` і натиснути **Ctrl+C** | `Імпорт скасовано. …` (без stack trace), код виходу 130 |
+| `import --delay=200 --cancel-after=1000` | `cts.CancelAfter(1 с)` на токені точки входу → `Імпорт скасовано. …` |
+| `import --delay=200 --timeout=1000` | зв'язані токени (Ctrl+C + тайм-аут) → `Імпорт скасовано за тайм-аутом: …`, код 124 |
+| `import --big=300000 --cancel-after=2000` | великий згенерований файл → `Імпорт скасовано. …` |
+| `import --stream --delay=100` | потоковий імпорт (`IAsyncEnumerable`), лічильник оброблених записів; Ctrl+C зупиняє посередині |
+| `import data/price-broken.json` | `Дані відхилено: Запис 3: Ціна товару B-003 не може бути від'ємною`, код 2 |
+| `import nope.json` | `Файл не знайдено: nope.json`, код 4 |
+
+`--delay=мс` обгортає імпортер декоратором `SlowCatalogImporter` (лише в `Cli`): `Task.Delay(…, ct)` на кожному записі імітує повільну мережу тижня 13,
+щоб на 17 записах було що скасовувати. Затримка теж отримує токен, тому скасування не чекає наступного запису.
+
+### 1. Які операції стали асинхронними і чому
+* **Асинхронні:** читання файлу імпорту (`JsonCatalogImporter.LoadAsync` / `StreamAsync`), імпорт у сервісі (`ImportAsync`, `ImportStreamAsync`, `ImportWithTimeoutAsync`),
+  генерація великого файлу в Cli (`JsonSerializer.SerializeAsync` у `FileStream(useAsync: true)`) і точка входу (top-level `await`).
+  Це тривале введення-виведення, тривалість якого залежить від розміру файлу (а на тижні 13 — від мережі): саме тут потрібні неблокувальне очікування, скасування й тайм-аут.
+* **Синхронні (свідомо):** `ICatalogStore` і його реалізації, `Product`, `ReportService`. Звіти — чисті обчислення в пам'яті (await нічого б не дав);
+  сховище в пам'яті не робить I/O, а `FileCatalogStore` — навчальний локальний кеш; асинхронним сховище стане разом з EF Core (`ToListAsync`, `SaveChangesAsync`, тиждень 11).
+  Синхронний імпорт лабораторних 4/6 (`ProductCsvImporter`, `ProductJsonImporter`) не змінено — його використовує сценарій `lab6`.
+
+Ланцюжок токена: `Cli (cts.Token)` → `CatalogService.ImportAsync(…, ct)` → `importer.LoadAsync(path, ct)` → `DeserializeAsync(…, ct)`;
+перевірка `ct.ThrowIfCancellationRequested()` — на початку `LoadAsync` і на кожному записі в циклах `LoadAsync` та `ImportAsync`.
+
+### 2. Фрагменти
+`LoadAsync` (`src/Core/Storage/JsonCatalogImporter.cs`):
+```csharp
+ct.ThrowIfCancellationRequested(); // уже скасований токен — навіть не відкриваємо файл
+await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+dtos = await JsonSerializer.DeserializeAsync<List<ProductDto?>>(stream, Options, ct)
+       ?? throw new DomainException($"Файл {sourceName} не містить списку.");
+for (var i = 0; i < dtos.Count; i++)
+{
+    ct.ThrowIfCancellationRequested();
+    result.Add(ToProduct(dtos[i], i + 1)); // ArgumentException → DomainException($"Запис {i + 1}: …", ex)
+}
+```
+Обробка скасування (`src/Cli/Program.cs`):
+```csharp
+using var cts = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+try { int added = await service.ImportAsync(importer, importPath, progress, cts.Token); … }
+catch (OperationCanceledException) { Console.WriteLine("Імпорт скасовано. …"); return 130; } // першим!
+catch (TimeoutException ex)        { Console.WriteLine($"Імпорт скасовано за тайм-аутом: {ex.Message}"); }
+catch (DomainException ex)         { Console.WriteLine($"Дані відхилено: {ex.Message}"); }
+catch (StorageException ex)        { Console.WriteLine($"Файл пошкоджено: {ex.Message}"); }
+catch (FileNotFoundException)      { Console.WriteLine($"Файл не знайдено: {importPath}"); }
+```
+
+### 3. Таблиця тестів (28 запусків: 23 методи, два `[Theory]` на 2 і 3 набори)
+Сховище — `InMemoryCatalogStore`, нове в кожному тесті; дані — `TestData.Items()` (5 записів, оголошені в проєкті тестів, не `SampleData`).
+
+| Тест | Що перевіряє | Очікуваний результат |
+|---|---|---|
+| `CatalogServiceTests.Receive_WithNegativeQuantity_Throws_AndKeepsState` | інваріант: від'ємний прихід | `ArgumentOutOfRangeException`, залишок 10 не змінився |
+| `…ZeroQuantity_ThrowsDomainException_KeepsState_AndRaisesNoEvent` (`[Theory]`: прихід / видача) | правило варіанта «кількість не може бути 0» | `DomainException`, стан і лічильник подій незмінні |
+| `…Issue_MoreThanStock_ThrowsDomainException_AndKeepsState` | видача понад залишок | `DomainException`, залишок 4 |
+| `…Add_RaisesChangedExactlyOnce` | подія тижня 6 | рівно одна подія `Added`, `Delta = 7` |
+| `…Add_WithExistingSku_ThrowsDomainException_AndRaisesNoSecondEvent` | зайнятий артикул (з нормалізацією регістру) | `DomainException`, 0 подій, 1 запис |
+| `…Receive_UnknownId_ThrowsDomainException` | неіснуючий id | `DomainException` |
+| `…Remove_WithStock_ThrowsDomainException_AndKeepsRecord` | видалення товару із залишком | `DomainException`, запис лишився |
+| `…ImportAsync_AddsOnlyNewItems_AndRaisesEventPerAddedItem` | ідемпотентність + подія на кожен доданий | `4`, події для 4 нових id, наявний запис не перезаписано |
+| `…ImportAsync_Twice_SecondRunAddsNothing` | повторний імпорт | `5`, потім `0` |
+| `…ImportAsync_PassesTokenToImporter` | токен передається далі, а не лише є в сигнатурі | імпортер отримав той самий `cts.Token` |
+| `…ImportAsync_ReportsIncreasingProgress_EndingAt100` | `IProgress<int>` (дод. 3) | `[20, 40, 60, 80, 100]` |
+| `ReportServiceTests.LowStock_CountsOnlyBelowThreshold` (`[Theory]`: 10→2, 1→0, 51→4) | звіт на кількох наборах | кількість рядків дефіциту |
+| `…TopByQuantity_IsDeterministic` | топ-N з однаковими залишками (50/50) | `SKU-BIG`, `SKU-MID` |
+| `…TopByQuantity_DoesNotDependOnSourceOrder` | стабільність за оберненого джерела | однакові списки `StockLine` |
+| `…ByUnit_GroupsUnitsIgnoringCase` | `уп` і `УП` — одна група | `шт(2,103)`, `уп(2,55)`, `м(1,50)` |
+| `…Totals_OnEmptySource_ReturnsZeros` | агрегати на порожньому джерелі | `(0, 0, 0, 0)` без винятку |
+| `ImportTests.ImportAsync_WhenAlreadyCancelled_Throws` | заздалегідь скасований токен | `OperationCanceledException`, файл `any.json` не відкривається |
+| `…LoadAsync_FileWithInvalidRecord_ThrowsDomainException_WithRecordNumber` | **єдиний тест із диском**: тимчасовий файл у `Path.GetTempPath()`, видаляється у `finally` | `DomainException` «Запис 2: …», `InnerException` — `ArgumentOutOfRangeException` |
+| `…LoadAsync_FromStream_ReturnsValidatedProducts` | розбір JSON із `MemoryStream` | 3 товари, одиниця за замовчуванням `шт`, статус `Suspended` |
+| `…LoadAsync_NullDocument_ThrowsDomainException` | JSON `null` замість списку | `DomainException` «не містить списку» |
+| `…LoadAsync_MalformedJson_ThrowsStorageException_WithInnerJsonException` | зламаний синтаксис — технічна помилка | `StorageException`, `InnerException` — `JsonException` |
+| `…StreamAsync_CancelledViaWithCancellation_StopsEnumeration` | `[EnumeratorCancellation]` (дод. 1) | після першого запису — `OperationCanceledException`, отримано лише `I-1` |
+| `…ImportStreamAsync_CancelledMidway_KeepsOnlyProcessedItems` | скасування посередині потокового імпорту | `OperationCanceledException`, у сховищі 2 записи |
+| `…ImportWithTimeoutAsync_WhenTimeoutElapses_ThrowsTimeoutException` | зв'язані токени: спрацював саме тайм-аут (дод. 2) | `TimeoutException`, токен користувача не скасовано, `InnerException` — `OperationCanceledException` |
+| `…ImportWithTimeoutAsync_WhenUserCancels_ThrowsOperationCanceled` | скасування користувачем ≠ тайм-аут | `OperationCanceledException` (не `TimeoutException`) |
+
+### 4. Вивід
+```
+> dotnet test
+Passed!  - Failed:     0, Passed:    28, Skipped:     0, Total:    28, Duration: 280 ms - Core.Tests.dll (net10.0)
+
+> dotnet run --project src/Cli -f net10.0 -- --file
+Імпорт: …\CrossApp\data\price.json. Ctrl+C — скасувати.
+Імпорт: 100%
+Імпортовано записів: 17
+Подій Added під час імпорту: 17; усього в сховищі: 17
+
+> dotnet run --project src/Cli -f net10.0 -- import --delay=200 --cancel-after=1000
+Імпорт: …\CrossApp\data\price.json. Ctrl+C — скасувати.
+Імпорт скасовано. Встигли додати: 0 (повторний запуск додасть решту — імпорт ідемпотентний).
+
+> dotnet run --project src/Cli -f net10.0 -- import --delay=200 --timeout=1000
+Імпорт скасовано за тайм-аутом: Імпорт price.json не завершився за 1000 мс.
+
+> dotnet run --project src/Cli -f net10.0 -- import --stream --delay=100 --cancel-after=700
+Імпорт скасовано. Встигли додати: 5 (повторний запуск додасть решту — імпорт ідемпотентний).
+
+> dotnet run --project src/Cli -f net10.0 -- import data/price-broken.json
+Дані відхилено: Запис 3: Ціна товару B-003 не може бути від'ємною
+```
+
+### 5. `DomainException` чи `ArgumentException`
+`ArgumentException` (і похідний `ArgumentOutOfRangeException`) означає, що метод викликали з некоректним аргументом — помилка в коді чи вводі викликача,
+яку видно без знання стану складу: `Product.Create` з порожньою назвою, від'ємною ціною чи від'ємним залишком, `Receive(id, -5)`.
+`DomainException` означає, що аргумент сам по собі допустимий, але операція порушує правило складу з урахуванням поточного стану:
+`Receive(id, 0)` / `Issue(id, 0)` — «кількість не може бути 0» (варіант), `Issue(id, 1000)` при залишку 70, прихід на призупинений товар,
+видалення товару з ненульовим залишком, повторний артикул у `Add`, заповнений склад у `WarehousePlacementService`, а також запис імпорту,
+що не пройшов інваріанти (`Запис 3: …` — `ArgumentException` з `Product.FromDto` загортається в `DomainException` з номером запису, оригінал — в `InnerException`).
+Технічні збої — `FileNotFoundException`, `JsonException` (загорнутий у `StorageException`), `OperationCanceledException` — доменними не маскуються;
+скасування проходить наскрізь і в Cli обробляється першим окремим `catch`.
+
+### Додаткові завдання
+1. **Потоковий імпорт:** `JsonCatalogImporter.StreamAsync` — `async IAsyncEnumerable<Product>` з `[EnumeratorCancellation]`, читає масив поелементно через
+   `JsonSerializer.DeserializeAsyncEnumerable`; `CatalogService.ImportStreamAsync` — `await foreach (… in importer.StreamAsync(path).WithCancellation(ct))`.
+   Токен передається лише через `WithCancellation`, до параметра ітератора його доставляє атрибут (перевірено тестом).
+2. **Зв'язані токени:** `ImportWithTimeoutAsync` — `CreateLinkedTokenSource(userToken, timeoutCts.Token)`; якщо скасовано тайм-аутом, а не користувачем,
+   кидається `TimeoutException` з `OperationCanceledException` усередині. Два тести розрізняють обидва джерела сигналу.
+3. **`IProgress<int>`:** `ImportAsync(importer, path, progress, ct)` повідомляє відсотки; у Cli підписник `ConsoleProgress` перемальовує рядок `Імпорт:  45%`
+   (при перенаправленому виводі — лише 0/25/50/75/100 %). Власна реалізація замість `Progress<T>`: у консолі немає `SynchronizationContext`,
+   і `Progress<T>` викликав би обробник у пулі асинхронно — відсотки могли б надрукуватися вже після підсумкового рядка.
+4. **Покриття:** `dotnet test --collect:"XPlat Code Coverage"` — Core: **31 % рядків / 23 % гілок**. Нові частини лабораторної 8 покриті добре:
+   `ImportAsync` 95 %, `ImportWithTimeoutAsync` 91 %, `ImportStreamAsync` 85 %, `JsonCatalogImporter` 74–100 % (по методах), `DomainException` 100 %, `Product` 64 %.
+   Не покриті: синхронні імпортери лабораторних 4/6 (`ProductCsvImporter`, `ProductJsonImporter`, `DomainConverter`), `FileCatalogStore`, `CachingCatalogStore`,
+   `Warehouse`/`WarehousePlacementService`, `SampleData`, `ReportVariants`, `EnvironmentInfo`. Це прийнятно: вони або працюють з реальною файловою системою
+   (тест став би інтеграційним), або є демонстраційним кодом/даними для Cli, або не змінювались у цій лабораторній; ключова логіка — інваріанти, подія, звіти, імпорт і скасування — покрита.
+
+### Самоперевірка
+1. Пошук по solution за `.Result`, `.Wait()`, `async void`, `Task.Run` — лише згадки в коментарях; обробник `CancelKeyPress` — звичайна синхронна лямбда.
+2. `dotnet test` двічі поспіль — 28/28 обидва рази: у кожному тесті нові сховище, сервіс і дані, статичного стану немає.
+3. Жоден тест не читає `data/` репозиторію; тимчасовий файл видаляється у `finally`.
+4. Кожен тест має щонайменше один `Assert` з конкретним типом винятку (`Assert.Throws<ArgumentOutOfRangeException>`, а не `<Exception>`; `Assert.Throws` перевіряє тип точно,
+   тому для `Receive(-5)` вказано саме `ArgumentOutOfRangeException`, а не базовий `ArgumentException` із прикладу методички).
+5. `CancellationToken` передається в кожен `await` (`DeserializeAsync`, `LoadAsync`, `Task.Delay`, `SerializeAsync`), а `ImportAsync_PassesTokenToImporter` це перевіряє.
 
 ## Мультитаргетинг (Multi-targeting)
 Проєкт налаштовано для збірки під кілька цільових фреймворків (TFM)[cite: 2]. Завдяки умовній компіляції (`#if NET10_0_OR_GREATER`), програма виводить різні дані залежно від версії[cite: 2]. 

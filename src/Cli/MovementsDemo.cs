@@ -1,3 +1,4 @@
+using Core;
 using Core.Events;
 using Core.Reports;
 using Core.Services;
@@ -49,7 +50,7 @@ internal static class MovementsDemo
             action();
             Console.WriteLine($"  виконано: {title}");
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (ex is DomainException or ArgumentException)
         {
             Console.WriteLine($"  пропущено: {title} — {ex.Message}");
         }

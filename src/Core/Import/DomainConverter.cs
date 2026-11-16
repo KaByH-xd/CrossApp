@@ -43,7 +43,7 @@ public static class DomainConverter
             {
                 Reject($"Товар '{dto.Id}': {FirstLine(ex.Message)}");
             }
-            catch (InvalidOperationException ex)
+            catch (DomainException ex) // бізнес-правило (лабораторна 8: замість InvalidOperationException)
             {
                 Reject($"Товар '{dto.Id}': {FirstLine(ex.Message)}");
             }

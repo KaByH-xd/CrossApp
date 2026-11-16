@@ -61,12 +61,16 @@ public sealed class Product
 
     public void RegisterArrival(int amount)
     {
-        if (amount <= 0)
+        // Від'ємне число — некоректний аргумент (ArgumentOutOfRangeException);
+        // нуль — порушення правила складу «кількість не може бути 0» (DomainException): рух без кількості.
+        if (amount < 0)
             throw new ArgumentOutOfRangeException(nameof(amount), amount,
-                "Кількість приходу має бути більшою за нуль");
+                "Кількість приходу не може бути від'ємною");
+        if (amount == 0)
+            throw new DomainException($"Прихід товару {Id}: кількість не може бути 0");
         EnsureActive("прихід");
         if (amount > int.MaxValue - _quantity)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Не можна прийняти {amount}: залишок {Id} = {_quantity} перевищить допустимий максимум {int.MaxValue}");
 
         _quantity += amount;
@@ -74,12 +78,14 @@ public sealed class Product
 
     public void Issue(int amount)
     {
-        if (amount <= 0)
+        if (amount < 0)
             throw new ArgumentOutOfRangeException(nameof(amount), amount,
-                "Кількість видачі має бути більшою за нуль");
+                "Кількість видачі не може бути від'ємною");
+        if (amount == 0)
+            throw new DomainException($"Видача товару {Id}: кількість не може бути 0");
         EnsureActive("видачу");
         if (amount > _quantity)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Не можна видати {amount}: залишок {Id} = {_quantity}");
 
         _quantity -= amount;
@@ -101,7 +107,7 @@ public sealed class Product
             throw new ArgumentOutOfRangeException(nameof(target), target,
                 "Невідомий статус товару");
         if (!IsTransitionAllowed(Status, target))
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Товар {Id}: перехід зі статусу {Status} у {target} неможливий");
 
         Status = target;
@@ -120,7 +126,7 @@ public sealed class Product
     private void EnsureActive(string operation)
     {
         if (Status != ProductStatus.Active)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Товар {Id} має статус {Status}: {operation} неможлива");
     }
 

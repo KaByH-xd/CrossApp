@@ -34,7 +34,8 @@ public sealed class FileCatalogStore(string path) : ICatalogStore
             }
             catch (JsonException ex)
             {
-                throw new InvalidOperationException(
+                // Технічна помилка (лабораторна 8): не DomainException — бізнес-правило не порушено.
+                throw new StorageException(
                     $"Файл {_path} має неправильний формат (виправте або видаліть його): {ex.Message}", ex);
             }
 
@@ -42,7 +43,7 @@ public sealed class FileCatalogStore(string path) : ICatalogStore
             {
                 Product product = Product.FromDto(dto); // ті самі інваріанти, що й під час Create
                 if (!_cache.TryAdd(product.Id, product))
-                    throw new InvalidOperationException(
+                    throw new StorageException(
                         $"Файл {_path} містить дублікат id={product.Id}.");
             }
         }
