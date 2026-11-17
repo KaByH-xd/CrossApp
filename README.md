@@ -406,7 +406,7 @@ catch (StorageException ex)        { Console.WriteLine($"Файл пошкодж
 catch (FileNotFoundException)      { Console.WriteLine($"Файл не знайдено: {importPath}"); }
 ```
 
-### 3. Таблиця тестів (28 запусків: 23 методи, два `[Theory]` на 2 і 3 набори)
+### 3. Таблиця тестів (28 запусків: 25 методів — 23 `[Fact]` і два `[Theory]` на 3 і 2 набори)
 Сховище — `InMemoryCatalogStore`, нове в кожному тесті; дані — `TestData.Items()` (5 записів, оголошені в проєкті тестів, не `SampleData`).
 
 | Тест | Що перевіряє | Очікуваний результат |
