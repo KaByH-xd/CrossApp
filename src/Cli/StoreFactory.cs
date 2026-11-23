@@ -10,10 +10,10 @@ using Core.Storage;
 /// </summary>
 internal static class StoreFactory
 {
-    public static ICatalogStore Create(string[] args, string dataPath)
+    public static ICatalogStore Create(string[] args, string dataPath, string defaultUnit = Product.DefaultUnit)
     {
         ICatalogStore store = args.Contains("--file")
-            ? new FileCatalogStore(dataPath)
+            ? new FileCatalogStore(dataPath, defaultUnit)
             : new InMemoryCatalogStore(args.Contains("--empty") ? Array.Empty<Product>() : SampleData.Products());
 
         return args.Contains("--cache") ? new CachingCatalogStore(store) : store;

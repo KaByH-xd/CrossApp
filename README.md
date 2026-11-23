@@ -18,6 +18,7 @@
 * Базова публікація: `dotnet publish src/Cli -c Release -r win-x64`[cite: 1, 3]
 * Тести: `dotnet test` (усі тести Core; деталі й перевірка скасування — розділ «лабораторна 8»)
 * Асинхронний імпорт прайсу: `dotnet run --project src/Cli -f net10.0 -- import` або `-- --file`
+* Експорт усієї колекції в JSON: `dotnet run --project src/Cli -f net10.0 -- export` (шлях — з конфігурації, розділ «лабораторна 9»)
 
 ## Доменна модель (лабораторна 4)
 Каталог `src/Core/Domain` містить сутності з поведінкою; records із `Core/Dto` лишаються форматом даних (DTO).
@@ -73,7 +74,7 @@ Composition root — `src/Cli/Program.cs`: лише там з'являється
 
 ### Запуск
 * `dotnet run --project src/Cli` — `InMemoryCatalogStore`, дані зникають після виходу.
-* `dotnet run --project src/Cli -- --file` — `FileCatalogStore`, файл `data/catalog.json` створюється поруч зі збіркою (`<каталог збірки>/data/catalog.json`, повний шлях виводиться в консоль); повторні запуски накопичують записи.
+* `dotnet run --project src/Cli -- --file` — `FileCatalogStore`, файл даних створюється поруч зі збіркою (з лабораторної 9 — `<каталог збірки>/data/items.json` за налаштуваннями `Storage:*`, повний шлях виводиться в консоль); повторні запуски накопичують записи.
 * `-- --cache` додає декоратор `CachingCatalogStore` (у кінці друкується статистика кешу); `-- --factory` вибирає сховище через `StoreFactory`; `-- --lab4` запускає демонстрацію лабораторної 4.
 
 ### Фабрика чи все в Program.cs
@@ -494,6 +495,161 @@ Passed!  - Failed:     0, Passed:    28, Skipped:     0, Total:    28, Duration:
 4. Кожен тест має щонайменше один `Assert` з конкретним типом винятку (`Assert.Throws<ArgumentOutOfRangeException>`, а не `<Exception>`; `Assert.Throws` перевіряє тип точно,
    тому для `Receive(-5)` вказано саме `ArgumentOutOfRangeException`, а не базовий `ArgumentException` із прикладу методички).
 5. `CancellationToken` передається в кожен `await` (`DeserializeAsync`, `LoadAsync`, `Task.Delay`, `SerializeAsync`), а `ImportAsync_PassesTokenToImporter` це перевіряє.
+
+## Шляхи, JSON, конфігурація, Secrets (лабораторна 9)
+Варіант «Склад»: товари `id, sku, name, unit, quantity` + ключ `Warehouse:DefaultUnit`.
+
+Нові/змінені файли:
+* `src/Core/Configuration/AppOptions.cs` (нове) — `AppOptions` → `StorageOptions` (`Root`, `DataPath`, `FileName`, `ResolveBaseDirectory`, `ResolveFullPath`), `LoggingOptions` (`MinimumLevel`), `WarehouseOptions` (`DefaultUnit`). Звичайні класи: Core не посилається на пакети конфігурації.
+* `src/Core/Storage/CatalogJson.cs` (нове) — єдиний формат файлу каталогу (camelCase, кирилиця як є, `WriteIndented`), атомарний запис `WriteAtomic` / `ExportAsync` (`.tmp` + `File.Move`), читання `Read` зі `StorageException` для пошкодженого файлу.
+* `src/Core/Storage/FileCatalogStore.cs` (змінено) — шлях приходить ззовні (з конфігурації), читання/запис через `CatalogJson`, запис атомарний; контракт `ICatalogStore` лишився синхронним.
+* `src/Core/Domain/Product.cs`, `src/Core/Dto/ProductDto.cs` (змінено) — артикул `Sku` (за замовчуванням = `Id`, порожній → `ArgumentException`); `FromDto(dto, defaultUnit)`; порядок полів у JSON `id, sku, name, unit, quantity, price, status, note`.
+* `src/Core/Storage/JsonCatalogImporter.cs` (змінено) — той самий формат, що й файл сховища, і `Warehouse:DefaultUnit`; файл після `export` імпортується без змін.
+* `src/Cli/appsettings.json`, `appsettings.Development.json`, `appsettings.Production.json` (нові, у git, **без секретів**); `src/Cli/Cli.csproj` — 6 пакетів `Microsoft.Extensions.Configuration.*` 10.x, `<UserSecretsId>`, копіювання `appsettings*.json` у вихідний каталог і в publish.
+* `src/Cli/Program.cs` (змінено) — збирання конфігурації, `config.Get<AppOptions>()`, `CROSSAPP_DATA_PATH`, секрет `Integration:ApiKey` (друкується лише «присутній, довжина N»), команда `export`; `src/Cli/AppLog.cs` (нове) — консольний журнал з `Logging:MinimumLevel`; `StoreFactory.cs` — шлях і одиниця з конфігурації.
+* `tests/Core.Tests/StorageTests.cs` (нове) — 10 методів (11 запусків): шляхи, формат, атомарність, пошкоджений файл, export → import.
+* `.gitignore` — `data/items.json`, `*.json.tmp`, `secrets.json`.
+
+### Порядок джерел конфігурації (пізніше перекриває раніше)
+```
+appsettings.json
+ → appsettings.{CROSSAPP_ENVIRONMENT}.json      (Development за замовчуванням)
+ → user-secrets                                   (лише в Development)
+ → змінні середовища з префіксом CROSSAPP_       (CROSSAPP_Storage__DataPath, …)
+ → проста змінна CROSSAPP_DATA_PATH               (→ Storage:DataPath)
+ → аргументи командного рядка --Розділ:Ключ=значення
+```
+Профіль вибирає змінна `CROSSAPP_ENVIRONMENT` (на Linux регістр назви файлу важливий: `Production`, а не `production`).
+User-secrets підключаються лише в Development, як в ASP.NET Core: це інструмент розробника, а не механізм продакшену.
+`CROSSAPP_DATA_PATH` додано окремим джерелом у пам'яті між змінними `CROSSAPP_*` і командним рядком: вона перекриває
+і файл, і `CROSSAPP_Storage__DataPath`, а явний аргумент `--Storage:DataPath=…` все одно має останнє слово.
+У провайдер командного рядка передаються лише аргументи з двокрапкою в ключі. Власні прапорці Cli (`--file`, `--delay=200`) конфігурацією не є.
+
+### Таблиця ключів
+| Ключ | Тип | За замовчуванням (`appsettings.json`) | Development | Production | Змінна середовища |
+|---|---|---|---|---|---|
+| `EnvironmentName` | рядок | `Development` | `Development` | `Production` | `CROSSAPP_EnvironmentName` |
+| `Logging:MinimumLevel` | `Debug` / `Information` / `Warning` / `Error` | `Information` | `Debug` | `Warning` | `CROSSAPP_Logging__MinimumLevel` |
+| `Storage:Root` | `AppBase` / `LocalApplicationData` | `AppBase` | — | `LocalApplicationData` | `CROSSAPP_Storage__Root` |
+| `Storage:DataPath` | відносний або абсолютний каталог | `data` | — | `CrossApp` | `CROSSAPP_Storage__DataPath` або `CROSSAPP_DATA_PATH` |
+| `Storage:FileName` | ім'я файлу без каталогів | `items.json` | — | — | `CROSSAPP_Storage__FileName` |
+| `Warehouse:DefaultUnit` | рядок | `шт` | — | — | `CROSSAPP_Warehouse__DefaultUnit` |
+| `Integration:ApiKey` | **секрет** — у файлах його немає | — | user-secrets | лише змінна середовища | `CROSSAPP_Integration__ApiKey` |
+
+Невідоме значення (`CROSSAPP_Logging__MinimumLevel=Loud`), відсутній `appsettings.json` або порожній `FileName` дають
+повідомлення `Помилка конфігурації: …` / `Помилка налаштування Storage: …` і код виходу 5, а не stack trace.
+
+### 1. Профілі Development і Production
+| | Development (за замовчуванням) | Production (`CROSSAPP_ENVIRONMENT=Production`) |
+|---|---|---|
+| Журнал | `Debug`: профіль, файл даних, ApiKey, `CurrentDirectory`, `BaseDirectory`, список джерел конфігурації | `Warning`: службові рядки не друкуються, лише результати команд |
+| Розташування даних | `AppContext.BaseDirectory/data/items.json` — поруч зі збіркою (`src/Cli/bin/Debug/net10.0/data/items.json`) | `LocalApplicationData/CrossApp/items.json` (Windows: `%LOCALAPPDATA%\CrossApp\items.json`, Linux: `~/.local/share/CrossApp/items.json`) — каталог встановлення може бути лише для читання |
+| Секрет | user-secrets (`secrets.json` у профілі) або змінна | лише змінна середовища / сховище секретів |
+
+### 2. Path.Combine замість конкатенації
+```csharp
+public string ResolveFullPath(string baseDir)
+{
+    string root = Path.IsPathRooted(DataPath) ? DataPath : Path.Combine(baseDir, DataPath);
+    Directory.CreateDirectory(root);                              // видалений data/ створюється заново
+    return Path.GetFullPath(Path.Combine(root, FileName));
+}
+// Program.cs: базовий каталог — AppContext.BaseDirectory, а не Environment.CurrentDirectory
+dataFile = options.Storage.ResolveFullPath(options.Storage.ResolveBaseDirectory(AppContext.BaseDirectory));
+```
+Конкатенація `baseDir + "\\" + "data"` зашила б роздільник Windows: на Linux вийшов би файл з іменем `bin\data`.
+Також вона давала б подвійний роздільник, якщо `baseDir` уже закінчується на `\` (а `AppContext.BaseDirectory` закінчується саме так), і не розпізнавала б абсолютний `DataPath`.
+`Path.Combine` підставляє роздільник поточної ОС, не дублює його і повертає другий аргумент як є, якщо той абсолютний.
+`Path.GetFullPath` нормалізує `..` і `.`. Базовий каталог — `AppContext.BaseDirectory`: робочий каталог (`Environment.CurrentDirectory`)
+залежить від того, звідки запущено `dotnet run`, а файл даних має бути тим самим.
+
+Перевірка переносимості (виконано):
+```
+> dotnet run --project src/Cli -f net10.0 -- export          (з кореня solution)
+Файл даних : C:\Users\…\CrossApp\src\Cli\bin\Debug\net10.0\data\items.json
+> cd src/Cli; dotnet run -f net10.0 -- export                (з src/Cli)
+Файл даних : C:\Users\…\CrossApp\src\Cli\bin\Debug\net10.0\data\items.json
+> cd $env:TEMP; dotnet C:\…\src\Cli\bin\Debug\net10.0\Cli.dll report-top   (з довільного каталогу)
+Файл даних : C:\Users\…\CrossApp\src\Cli\bin\Debug\net10.0\data\items.json
+```
+Пошук літералів шляхів по `src`: `C:\` і `/home/` не знайдено. Зворотна коса риска трапляється лише в escape-послідовностях `\r`/`\n`, а не в шляхах
+(посилання на проєкт у `Cli.csproj` переписано як `../Core/Core.csproj`).
+
+### 3. Вивід до і після зміни CROSSAPP_DATA_PATH
+```
+> dotnet run --project src/Cli -f net10.0 -- export
+Профіль    : Development
+Файл даних : C:\Users\…\CrossApp\src\Cli\bin\Debug\net10.0\data\items.json
+ApiKey: присутній, довжина 13
+Сховище: InMemoryCatalogStore, записів: 20
+Експортовано 20 записів.
+items.json (…\data\items.json):
+  [
+    {
+      "id": "P-001",
+      "sku": "P-001",
+      "name": "Ноутбук Dell Latitude",
+      "unit": "шт",
+      "quantity": 8,
+      "price": 1250.50,
+      "status": "Active",
+      "note": "Акція"
+    },
+…
+> $env:CROSSAPP_DATA_PATH = "$env:TEMP\crossapp-lab9"; dotnet run --project src/Cli -f net10.0 -- export
+Файл даних : C:\Users\…\AppData\Local\Temp\crossapp-lab9\items.json
+Експортовано 20 записів.
+```
+Приклади змінних:
+
+| | PowerShell | bash |
+|---|---|---|
+| Простий шлях | `$env:CROSSAPP_DATA_PATH = "D:\crossapp-data"` | `CROSSAPP_DATA_PATH=/tmp/data dotnet run --project src/Cli -- export` |
+| Вкладений ключ | `$env:CROSSAPP_Storage__FileName = "stock.json"` | `CROSSAPP_Storage__FileName=stock.json dotnet run --project src/Cli -- export` |
+| Профіль | `$env:CROSSAPP_ENVIRONMENT = "Production"` | `CROSSAPP_ENVIRONMENT=Production dotnet run --project src/Cli -- export` |
+| Секрет зі змінної | `$env:CROSSAPP_Integration__ApiKey = "from-env"` | `CROSSAPP_Integration__ApiKey=from-env dotnet run --project src/Cli` |
+| Прибрати змінну | `Remove-Item Env:CROSSAPP_DATA_PATH` | (у bash змінна-префікс діє лише на одну команду) |
+| Командний рядок | `dotnet run --project src/Cli -- export --Storage:FileName=cli.json` | те саме |
+
+У PowerShell `$env:…` діє до закриття вікна терміналу. Змінна, задана в іншому вікні, на цей запуск не впливає.
+
+### Де лежать user-secrets
+* У репозиторії є лише ідентифікатор: `src/Cli/Cli.csproj` → `<UserSecretsId>3f38b840-0083-4bad-8abb-ef2888214a4a</UserSecretsId>`.
+* Значення записане командою `dotnet user-secrets set "Integration:ApiKey" "local-dev-key" --project src/Cli` у файл поза репозиторієм:
+  * Windows: `%APPDATA%\Microsoft\UserSecrets\3f38b840-0083-4bad-8abb-ef2888214a4a\secrets.json`;
+  * Linux / macOS: `~/.microsoft/usersecrets/3f38b840-0083-4bad-8abb-ef2888214a4a/secrets.json`.
+* Перевірка: `dotnet user-secrets list --project src/Cli` → `Integration:ApiKey = local-dev-key`; `git status` після `set` — без змін;
+  `git grep local-dev-key` — порожньо. У консолі друкується лише `ApiKey: присутній, довжина 13`.
+* Змінна середовища перекриває user-secrets: з `CROSSAPP_Integration__ApiKey=from-env` → `ApiKey: присутній, довжина 8`.
+* На новому комп'ютері (або після клонування) секрет треба задати знову: `dotnet user-secrets set …` або змінною. Без нього програма друкує `ApiKey: не заданий` і працює далі.
+
+### Атомарний запис і формат файлу
+```csharp
+string tmp = full + ".tmp";
+File.WriteAllText(tmp, Serialize(products));   // повний вміст — у тимчасовий файл
+File.Move(tmp, full, overwrite: true);         // заміна однією операцією ФС
+```
+Якщо процес упаде посеред запису, зіпсованим буде лише `items.json.tmp`, а попередній `items.json` лишиться цілим.
+Прямий `File.WriteAllText(items.json)` спершу обрізає файл, тож збій посередині лишив би половину JSON.
+Опції: `WriteIndented`, `PropertyNamingPolicy = CamelCase` (і запис, і читання за ключами `id`, `sku`…; `PropertyNameCaseInsensitive` приймає
+й старі файли з `Id`), `Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping` («Цемент», а не `\u0426…`; файл не вбудовується в HTML,
+тому послаблене екранування безпечне), `WhenWritingNull` (без `"note": null`).
+
+Експорт і імпорт колекції (DoD 1):
+```
+dotnet run --project src/Cli -f net10.0 -- export                               # уся колекція → items.json
+dotnet run --project src/Cli -f net10.0 -- import src/Cli/bin/Debug/net10.0/data/items.json --empty
+… Імпортовано записів: 20                                                      # той самий файл — назад у порожнє сховище
+dotnet run --project src/Cli -f net10.0 -- --file report-low                    # FileCatalogStore читає items.json
+```
+
+### Самоперевірка
+1. Пошук `C:\` і `/home/` у `src` — порожньо (зворотна коса риска лише в `\r`/`\n`).
+2. Запуск з кореня solution, з `src/Cli` і з `%TEMP%` — той самий `…\bin\Debug\net10.0\data\items.json`.
+3. Видалили `bin/.../data/` → `export` створив каталог і файл заново, без винятку (тест `FileStore_MissingDirectory_IsCreatedOnWrite`).
+4. Зіпсований `items.json` → `Файл пошкоджено: Файл …items.json має неправильний формат (рядок 2); виправте або видаліть його. (JsonException)`.
+5. `git status` після `user-secrets set` чистий; кирилиця у файлі читабельна (тест `FileStore_Add_WritesCamelCaseJsonWithReadableCyrillic_AndNoTmpFile`).
+6. `dotnet build` і `dotnet test` зелені: 39 запусків (28 з лабораторної 8 + 11 нових).
 
 ## Мультитаргетинг (Multi-targeting)
 Проєкт налаштовано для збірки під кілька цільових фреймворків (TFM)[cite: 2]. Завдяки умовній компіляції (`#if NET10_0_OR_GREATER`), програма виводить різні дані залежно від версії[cite: 2]. 

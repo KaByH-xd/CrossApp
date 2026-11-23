@@ -480,3 +480,13 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# ── Лабораторна 9 ──
+# Дані каталогу створюються під час роботи (Storage:DataPath / CROSSAPP_DATA_PATH) і в git не потрапляють.
+# Вхідні файли-приклади в data/ (sample.*, price*.json) лишаються у репозиторії.
+data/items.json
+data/big-*.json
+data/*.tmp
+*.json.tmp
+# user-secrets живуть у профілі користувача (%APPDATA%/Microsoft/UserSecrets); локальна копія теж не комітиться.
+secrets.json

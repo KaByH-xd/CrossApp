@@ -15,6 +15,12 @@ public sealed class Product
     private int _quantity;
 
     public string Id { get; }
+
+    /// <summary>
+    /// Артикул (SKU, лабораторна 9): код товару, під яким його знає склад і постачальник.
+    /// Id — технічний ключ запису; якщо артикул не задано, він збігається з Id.
+    /// </summary>
+    public string Sku { get; }
     public string Name { get; }
     public string? Note { get; }
     public string Unit { get; }
@@ -22,9 +28,10 @@ public sealed class Product
     public int Quantity => _quantity;
     public ProductStatus Status { get; private set; }
 
-    private Product(string id, string name, decimal price, int quantity, string? note, string unit)
+    private Product(string id, string sku, string name, decimal price, int quantity, string? note, string unit)
     {
         Id = id;
+        Sku = sku;
         Name = name;
         Unit = unit;
         Price = price;
@@ -35,7 +42,7 @@ public sealed class Product
 
     // Єдиний спосіб створити товар: усі перевірки виконуються ДО створення об'єкта.
     public static Product Create(string id, string name, decimal price, int quantity = 0, string? note = null,
-        string unit = DefaultUnit)
+        string unit = DefaultUnit, string? sku = null)
     {
         if (string.IsNullOrWhiteSpace(id))
             throw new ArgumentException("Ідентифікатор товару не може бути порожнім", nameof(id));
@@ -49,9 +56,12 @@ public sealed class Product
                 $"Початковий залишок товару {id.Trim()} не може бути від'ємним");
         if (string.IsNullOrWhiteSpace(unit))
             throw new ArgumentException($"Одиниця виміру товару {id.Trim()} не може бути порожньою", nameof(unit));
+        if (sku is not null && string.IsNullOrWhiteSpace(sku))
+            throw new ArgumentException($"Артикул товару {id.Trim()} не може бути порожнім", nameof(sku));
 
         return new Product(
             id.Trim().ToUpperInvariant(),
+            (sku ?? id).Trim().ToUpperInvariant(), // не задано → артикул = Id
             name.Trim(),
             price,
             quantity,
@@ -131,10 +141,11 @@ public sealed class Product
     }
 
     // Мапінг у формат даних (DTO) і назад — його використає сховище п'ятого тижня.
-    public ProductDto ToDto() => new(Id, Name, Price, Note, Quantity, Status.ToString(), Unit);
+    public ProductDto ToDto() => new(Id, Name, Price, Note, Quantity, Status.ToString(), Unit, Sku);
 
     // Відновлення проходить ТІ САМІ перевірки, що й створення: через Create і ChangeStatus.
-    public static Product FromDto(ProductDto dto)
+    // defaultUnit (лабораторна 9) — одиниця для записів без неї; Cli бере її з конфігурації Warehouse:DefaultUnit.
+    public static Product FromDto(ProductDto dto, string defaultUnit = DefaultUnit)
     {
         ArgumentNullException.ThrowIfNull(dto);
 
@@ -142,9 +153,10 @@ public sealed class Product
             throw new ArgumentException(
                 $"Товар {dto.Id}: невідомий статус '{dto.Status}'", nameof(dto));
 
-        // Файли, записані до лабораторної 7, одиниці не містять — для них береться DefaultUnit.
-        string unit = string.IsNullOrWhiteSpace(dto.Unit) ? DefaultUnit : dto.Unit;
-        Product product = Create(dto.Id, dto.Name, dto.Price, dto.Quantity, dto.Note, unit);
+        // Файли, записані до лабораторної 7, одиниці не містять — для них береться одиниця за замовчуванням;
+        // файли до лабораторної 9 не мають артикула — тоді він дорівнює Id.
+        string unit = string.IsNullOrWhiteSpace(dto.Unit) ? defaultUnit : dto.Unit;
+        Product product = Create(dto.Id, dto.Name, dto.Price, dto.Quantity, dto.Note, unit, dto.Sku);
         if (status != ProductStatus.Active)
             product.ChangeStatus(status);
         return product;

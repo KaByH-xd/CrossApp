@@ -1,61 +1,41 @@
-using System.Text.Json;
 using Core.Abstractions;
 using Core.Domain;
-using Core.Dto;
 
 namespace Core.Storage;
 
 /// <summary>
 /// Файлове сховище: кеш у пам'яті, дозавантаження при першому зверненні, запис на диск після
 /// кожної зміни. На диск іде список ProductDto (формат), а не сама сутність.
+///
+/// Лабораторна 9: шлях більше не зашитий у код — його обчислює точка входу з конфігурації
+/// (Storage:DataPath / CROSSAPP_DATA_PATH + Storage:FileName) і передає сюди;
+/// формат файлу (camelCase, кирилиця без escape-кодів, поле sku) і атомарний запис (.tmp + File.Move) — у <see cref="CatalogJson"/>.
+/// Контракт ICatalogStore лишається синхронним: асинхронним сховище стане з EF Core (тиждень 11).
 /// </summary>
-public sealed class FileCatalogStore(string path) : ICatalogStore
+public sealed class FileCatalogStore(string path, string defaultUnit = Product.DefaultUnit) : ICatalogStore
 {
-    private static readonly JsonSerializerOptions Options = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true
-    };
-
     private readonly Dictionary<string, Product> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _path = Path.GetFullPath(path);
     private bool _loaded;
+
+    /// <summary>Повний шлях до файлу даних (для виводу в консоль).</summary>
+    public string FilePath => _path;
 
     private void EnsureLoaded()
     {
         if (_loaded) return;
 
-        if (File.Exists(_path))
+        // Відсутній файл → порожній каталог; пошкоджений → StorageException (технічна помилка, не DomainException).
+        foreach (Product product in CatalogJson.Read(_path, defaultUnit)) // FromDto повторно перевіряє інваріанти
         {
-            List<ProductDto> dtos;
-            try
-            {
-                dtos = JsonSerializer.Deserialize<List<ProductDto>>(File.ReadAllText(_path), Options) ?? [];
-            }
-            catch (JsonException ex)
-            {
-                // Технічна помилка (лабораторна 8): не DomainException — бізнес-правило не порушено.
-                throw new StorageException(
-                    $"Файл {_path} має неправильний формат (виправте або видаліть його): {ex.Message}", ex);
-            }
-
-            foreach (ProductDto dto in dtos)
-            {
-                Product product = Product.FromDto(dto); // ті самі інваріанти, що й під час Create
-                if (!_cache.TryAdd(product.Id, product))
-                    throw new StorageException(
-                        $"Файл {_path} містить дублікат id={product.Id}.");
-            }
+            if (!_cache.TryAdd(product.Id, product))
+                throw new StorageException($"Файл {_path} містить дублікат id={product.Id}.");
         }
         _loaded = true;
     }
 
-    private void Flush()
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        File.WriteAllText(_path,
-            JsonSerializer.Serialize(_cache.Values.Select(p => p.ToDto()).ToList(), Options));
-    }
+    // Атомарно: спершу items.json.tmp, потім File.Move(tmp, items.json, overwrite: true).
+    private void Flush() => CatalogJson.WriteAtomic(_path, _cache.Values);
 
     public IReadOnlyList<Product> List()
     {

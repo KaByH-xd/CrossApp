@@ -1,35 +1,104 @@
 ﻿using Core;
 using Core.Abstractions;
+using Core.Configuration;
 using Core.Domain;
 using Core.Reports;
 using Core.Services;
 using Core.Storage;
+using Microsoft.Extensions.Configuration;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 
 Console.OutputEncoding = Encoding.UTF8;
 
+// ═════════════ Лабораторна 9: конфігурація — послідовність джерел, пізніше перекриває раніше ═════════════
+// appsettings.json → appsettings.{Environment}.json → user-secrets (лише Development) → змінні CROSSAPP_*
+// → проста змінна CROSSAPP_DATA_PATH → аргументи командного рядка --Розділ:Ключ=значення.
+string envName = Environment.GetEnvironmentVariable("CROSSAPP_ENVIRONMENT") is { Length: > 0 } envVar
+    ? envVar
+    : "Development";
+bool isDevelopment = string.Equals(envName, "Development", StringComparison.OrdinalIgnoreCase);
+
+IConfigurationRoot config;
+AppOptions options;
+try
+{
+    var builder = new ConfigurationBuilder()
+        .SetBasePath(AppContext.BaseDirectory) // файли шукаються поруч зі збіркою, а не в робочому каталозі
+        .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false)
+        .AddJsonFile($"appsettings.{envName}.json", optional: true, reloadOnChange: false);
+    if (isDevelopment)
+        builder.AddUserSecrets(Assembly.GetExecutingAssembly(), optional: true); // secrets.json у профілі користувача
+    config = builder
+        .AddEnvironmentVariables(prefix: "CROSSAPP_")    // CROSSAPP_Storage__DataPath → Storage:DataPath
+        .AddInMemoryCollection(LegacyDataPath())         // CROSSAPP_DATA_PATH → Storage:DataPath
+        .AddCommandLine(ConfigArgs())                    // --Storage:DataPath=tmp
+        .Build();
+    options = config.Get<AppOptions>() ?? new AppOptions(); // вкладені ключі → AppOptions / StorageOptions / …
+}
+catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or FormatException
+                               or InvalidOperationException)
+{
+    // Немає appsettings.json, зіпсований JSON конфігурації або невідоме значення (наприклад, MinimumLevel=Loud).
+    Console.WriteLine($"Помилка конфігурації: {ex.Message}");
+    return 5;
+}
+
+var log = new AppLog(options.Logging.MinimumLevel);
+string dataFile;
+try
+{
+    // Відносний DataPath відраховується від AppContext.BaseDirectory (або LocalApplicationData у Production),
+    // тому запуск з кореня solution і з src/Cli дає той самий файл.
+    dataFile = options.Storage.ResolveFullPath(options.Storage.ResolveBaseDirectory(AppContext.BaseDirectory));
+}
+catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+{
+    Console.WriteLine($"Помилка налаштування Storage: {ex.Message}");
+    return 5;
+}
+
+// Секрет читається точково і НІКОЛИ не друкується — лише факт наявності та довжина.
+string? apiKey = config["Integration:ApiKey"];
+
+log.Info($"Профіль    : {options.EnvironmentName}");
+log.Info($"Файл даних : {dataFile}");
+log.Info(string.IsNullOrEmpty(apiKey) ? "ApiKey: не заданий" : $"ApiKey: присутній, довжина {apiKey.Length}");
+log.Debug($"Environment.CurrentDirectory (звідки запущено) : {Environment.CurrentDirectory}");
+log.Debug($"AppContext.BaseDirectory (каталог збірки)      : {AppContext.BaseDirectory}");
+log.Debug($"Warehouse:DefaultUnit = {options.Warehouse.DefaultUnit}");
+foreach (IConfigurationProvider provider in config.Providers)
+    log.Debug($"джерело конфігурації: {provider}");
 
 // ═════════════ Composition root: єдине місце з конкретними класами сховищ ═════════════
 bool useFile = args.Contains("--file");
 bool empty = args.Contains("--empty"); // порожнє джерело: перевірка, що звіти не падають
-string dataPath = Path.Combine(AppContext.BaseDirectory, "data", "catalog.json");
+string defaultUnit = options.Warehouse.DefaultUnit;
 
 ICatalogStore store;
 if (args.Contains("--factory"))
 {
-    store = StoreFactory.Create(args, dataPath); // той самий вибір, але через фабрику
+    store = StoreFactory.Create(args, dataFile, defaultUnit); // той самий вибір, але через фабрику
 }
 else
 {
     store = useFile
-        ? new FileCatalogStore(dataPath)
+        ? new FileCatalogStore(dataFile, defaultUnit) // шлях — з конфігурації, а не з коду
         : new InMemoryCatalogStore(empty ? Array.Empty<Product>() : SampleData.Products());
     if (args.Contains("--cache"))
         store = new CachingCatalogStore(store); // декоратор обгортає вибране сховище
 }
 
 var service = new CatalogService(store);
+
+// Хто створює токен: точка входу (з лабораторної 9 — один на весь запуск: імпорт і експорт).
+using var cts = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) =>
+{
+    e.Cancel = true;  // не вбивати процес — дати операції завершитися через OperationCanceledException
+    cts.Cancel();
+}; // звичайна синхронна лямбда-обробник події, не async void
 // ═══════════════════════════════════════════════════════════════════════════════════════
 
 // Перший аргумент без "--" — назва підкоманди; прапорці --file/--cache/--empty назвою звіту не стають.
@@ -39,14 +108,7 @@ string command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "report-top";
 // Запускається підкомандою import або з --file (файлове сховище спершу наповнюється з data/price.json).
 if (command == "import" || useFile)
 {
-    // Хто створює токен: точка входу. Хто перевіряє: ImportAsync і LoadAsync (кооперативне скасування).
-    using var cts = new CancellationTokenSource();
-    Console.CancelKeyPress += (_, e) =>
-    {
-        e.Cancel = true;  // не вбивати процес — дати імпорту завершитися через OperationCanceledException
-        cts.Cancel();
-    }; // звичайна синхронна лямбда-обробник події, не async void
-
+    // Токен створено вище (точка входу). Хто перевіряє: ImportAsync і LoadAsync (кооперативне скасування).
     int? cancelAfterMs = IntOption("--cancel-after");
     if (cancelAfterMs is int ms)
         cts.CancelAfter(TimeSpan.FromMilliseconds(ms)); // демонстрація тайм-ауту прямо на токені точки входу
@@ -55,7 +117,7 @@ if (command == "import" || useFile)
     string importPath = command == "import"
         ? args.Where(a => !a.StartsWith("--")).Skip(1).FirstOrDefault() ?? DefaultImportPath()
         : DefaultImportPath();
-    ICatalogImporter importer = new JsonCatalogImporter();
+    ICatalogImporter importer = new JsonCatalogImporter(defaultUnit); // Warehouse:DefaultUnit для записів без unit
     if (IntOption("--delay") is int delayMs)
         importer = new SlowCatalogImporter(importer, TimeSpan.FromMilliseconds(delayMs)); // імітація повільного джерела
 
@@ -124,11 +186,18 @@ if (command == "import" || useFile)
     Console.WriteLine();
 }
 
-IReadOnlyList<Product> items = service.All(); // один знімок для всіх звітів цього запуску
+IReadOnlyList<Product> items;
+try
+{
+    items = service.All(); // один знімок для всіх звітів цього запуску
+}
+catch (StorageException ex) // зіпсований items.json — зрозуміле повідомлення, а не stack trace
+{
+    Console.WriteLine($"Файл даних пошкоджено: {ex.Message}");
+    return 3;
+}
 
 Console.WriteLine($"Сховище: {store.GetType().Name}, записів: {items.Count}");
-if (useFile)
-    Console.WriteLine($"Файл даних: {Path.GetFullPath(dataPath)}");
 
 // У Program.cs лише вибір звіту і вивід; фільтри, групування й агрегати — у Core.Reports.ReportService.
 switch (command)
@@ -190,11 +259,36 @@ switch (command)
     case "lab6":
         EventsDemo.Run(service, store, args);
         break;
+    case "export": // лабораторна 9: уся колекція → JSON (camelCase, кирилиця як є, атомарно через .tmp)
+    {
+        string target = args.Where(a => !a.StartsWith("--")).Skip(1).FirstOrDefault() is string explicitPath
+            ? Path.GetFullPath(explicitPath) // явний шлях користувача — відносно робочого каталогу, як у будь-якій CLI
+            : dataFile;                      // інакше — файл даних із конфігурації
+        try
+        {
+            int exported = await CatalogJson.ExportAsync(target, items, cts.Token);
+            Console.WriteLine($"Експортовано {Records(exported)}.");
+            Console.WriteLine($"{Path.GetFileName(target)} ({target}):");
+            PrintHead(target, 12);
+        }
+        catch (OperationCanceledException)
+        {
+            Console.WriteLine("Експорт скасовано; попередній файл не змінено.");
+            return 130;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"Не вдалося записати {target}: {ex.Message}");
+            return 3;
+        }
+        break;
+    }
     default:
         Console.WriteLine($"Невідома команда «{command}». Доступні:");
         Console.WriteLine("  report-top | report-low | report-groups | report-sum | report-value | report-all");
         Console.WriteLine("  report-groups-query | report-deferred | report-moves | report-bench | lab6 [файл]");
-        Console.WriteLine("  прапорці: --file | --cache | --factory | --empty");
+        Console.WriteLine("  import [файл.json] | export [файл.json]");
+        Console.WriteLine("  прапорці: --file | --cache | --factory | --empty; конфігурація: --Розділ:Ключ=значення");
         return 1;
 }
 
@@ -202,6 +296,40 @@ if (store is CachingCatalogStore cache && command != "lab6")
     Console.WriteLine($"Кеш: влучань {cache.Hits}, промахів {cache.Misses}");
 
 return 0;
+
+// ─────────── допоміжні локальні функції лабораторної 9 ───────────
+
+// Проста змінна CROSSAPP_DATA_PATH (як у старих скриптах) перекладається на ключ Storage:DataPath.
+// Як джерело в пам'яті вона стоїть ПІСЛЯ CROSSAPP_Storage__DataPath, тож перекриває і файл, і префіксну змінну,
+// але аргумент командного рядка --Storage:DataPath=… все одно має останнє слово.
+static IEnumerable<KeyValuePair<string, string?>> LegacyDataPath()
+{
+    string? value = Environment.GetEnvironmentVariable("CROSSAPP_DATA_PATH");
+    return string.IsNullOrWhiteSpace(value)
+        ? []
+        : [new KeyValuePair<string, string?>("Storage:DataPath", value)];
+}
+
+// У провайдер командного рядка йдуть лише ключі конфігурації (--Розділ:Ключ=значення):
+// власні прапорці Cli (--file, --delay=200, import …) конфігурацією не є.
+string[] ConfigArgs() =>
+    args.Where(a => a.StartsWith("--", StringComparison.Ordinal) && a.Split('=')[0].Contains(':')).ToArray();
+
+static string Records(int n) => (n % 10, n % 100) switch
+{
+    (1, not 11) => $"{n} запис",
+    (2 or 3 or 4, not (12 or 13 or 14)) => $"{n} записи",
+    _ => $"{n} записів"
+};
+
+static void PrintHead(string path, int lines)
+{
+    string[] all = File.ReadAllLines(path);
+    foreach (string line in all.Take(lines))
+        Console.WriteLine($"  {line}");
+    if (all.Length > lines)
+        Console.WriteLine($"  … (ще {all.Length - lines} рядків)");
+}
 
 // ─────────── допоміжні локальні функції лабораторної 8 ───────────
 
@@ -215,10 +343,10 @@ int? IntOption(string name)
 static string DefaultImportPath() =>
     DataFiles.FindUp(Path.Combine("data", "price.json")) ?? Path.Combine("data", "price.json");
 
-// Великий файл (SampleData.Generate) пишеться асинхронно поруч зі збіркою; токен передається в SerializeAsync.
-static async Task<string> WriteBigFileAsync(int count, CancellationToken ct)
+// Великий файл (SampleData.Generate) пишеться асинхронно в каталог даних із конфігурації; токен — у SerializeAsync.
+async Task<string> WriteBigFileAsync(int count, CancellationToken ct)
 {
-    string path = Path.Combine(AppContext.BaseDirectory, "data", $"big-{count}.json");
+    string path = Path.Combine(Path.GetDirectoryName(dataFile)!, $"big-{count}.json");
     if (File.Exists(path))
         return path;
 

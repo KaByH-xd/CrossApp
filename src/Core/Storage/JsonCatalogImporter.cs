@@ -19,11 +19,15 @@ namespace Core.Storage;
 ///  • файлу немає → FileNotFoundException без змін (технічна помилка, маскувати як доменну не треба);
 ///  • скасування → OperationCanceledException проходить наскрізь, нічим не обгортається.
 /// </summary>
-public sealed class JsonCatalogImporter : ICatalogImporter
+/// <remarks>
+/// Лабораторна 9: формат той самий, що й у файлі сховища (<see cref="CatalogJson.Options"/>), тож файл,
+/// записаний командою export, імпортується без змін; <paramref name="defaultUnit"/> — Warehouse:DefaultUnit.
+/// </remarks>
+public sealed class JsonCatalogImporter(string defaultUnit = Product.DefaultUnit) : ICatalogImporter
 {
     private const int BufferSize = 4096;
 
-    private static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true };
+    private static JsonSerializerOptions Options => CatalogJson.Options; // camelCase + без урахування регістру
 
     public async Task<IReadOnlyList<Product>> LoadAsync(string path, CancellationToken ct = default)
     {
@@ -106,13 +110,13 @@ public sealed class JsonCatalogImporter : ICatalogImporter
 
     // Порушення інваріантів Product (ArgumentException, DomainException) — це «погані дані»:
     // перетворюємо на DomainException з номером запису, зберігаючи початковий виняток як InnerException.
-    private static Product ToProduct(ProductDto? dto, int number)
+    private Product ToProduct(ProductDto? dto, int number)
     {
         try
         {
             if (dto is null)
                 throw new DomainException("порожній запис (null)");
-            return Product.FromDto(dto);
+            return Product.FromDto(dto, defaultUnit);
         }
         catch (ArgumentException ex)
         {
