@@ -6,17 +6,20 @@
 Призначення: облік залишків товарів по партіях[cite: 1, 3].
 
 ## Структура solution
-Проєкт складається з двох частин[cite: 2]:
+Основні частини[cite: 2]:
 * `Cli` — консольна точка входу.
 * `Core` — бібліотека класів спільної логіки[cite: 2]. 
 * `tests/Core.Tests` — модульні тести xUnit (лабораторна 8); посилається лише на `Core`, не на `Cli`.
+* `src/Api` — HTTP API (лабораторна 10), друга точка входу над тим самим `Core`.
+* `tests/Api.Tests` — інтеграційні тести API.
 Згідно з домовленістю на семестр, у `Core` будуть розміщені наступні каталоги: `Core/Dto` (формати даних), `Core/Domain` (сутності з поведінкою) та `Core/Storage` (реалізації сховищ)[cite: 2].
 
 ## Команди
 * Збірка: `dotnet build`[cite: 1, 3]
 * Запуск за замовчуванням: `dotnet run --project src/Cli -f net10.0` (звіт `report-top`; інші підкоманди — розділ «лабораторна 7»)[cite: 1, 3]
 * Базова публікація: `dotnet publish src/Cli -c Release -r win-x64`[cite: 1, 3]
-* Тести: `dotnet test` (усі тести Core; деталі й перевірка скасування — розділ «лабораторна 8»)
+* HTTP API: `dotnet run --project src/Api` → http://localhost:5080/scalar/v1 (розділ «лабораторна 10»)
+* Тести: `dotnet test` (Core і Api; деталі й перевірка скасування — розділ «лабораторна 8»)
 * Асинхронний імпорт прайсу: `dotnet run --project src/Cli -f net10.0 -- import` або `-- --file`
 * Експорт усієї колекції в JSON: `dotnet run --project src/Cli -f net10.0 -- export` (шлях — з конфігурації, розділ «лабораторна 9»)
 
@@ -483,7 +486,7 @@ Passed!  - Failed:     0, Passed:    28, Skipped:     0, Total:    28, Duration:
    (при перенаправленому виводі — лише 0/25/50/75/100 %). Власна реалізація замість `Progress<T>`: у консолі немає `SynchronizationContext`,
    і `Progress<T>` викликав би обробник у пулі асинхронно — відсотки могли б надрукуватися вже після підсумкового рядка.
 4. **Покриття:** `dotnet test --collect:"XPlat Code Coverage"` — Core: **31 % рядків / 23 % гілок**. Нові частини лабораторної 8 покриті добре:
-   `ImportAsync` 95 %, `ImportWithTimeoutAsync` 91 %, `ImportStreamAsync` 85 %, `JsonCatalogImporter` 74–100 % (по методах), `DomainException` 100 %, `Product` 64 %.
+   `ImportAsync` 95 %, `ImportWithTimeoutAsync` 91 %, `ImportStreamAsync` 85 %, `JsonCatalogImporter`: `LoadAsync` 83–100 %, `StreamAsync(Stream)` 74 %, `StreamAsync(path)` 0 % (тести читають потік із пам'яті, шлях перевірено лише запуском Cli), `DomainException` 100 %, `Product` 64 %.
    Не покриті: синхронні імпортери лабораторних 4/6 (`ProductCsvImporter`, `ProductJsonImporter`, `DomainConverter`), `FileCatalogStore`, `CachingCatalogStore`,
    `Warehouse`/`WarehousePlacementService`, `SampleData`, `ReportVariants`, `EnvironmentInfo`. Це прийнятно: вони або працюють з реальною файловою системою
    (тест став би інтеграційним), або є демонстраційним кодом/даними для Cli, або не змінювались у цій лабораторній; ключова логіка — інваріанти, подія, звіти, імпорт і скасування — покрита.
@@ -569,7 +572,7 @@ dataFile = options.Storage.ResolveFullPath(options.Storage.ResolveBaseDirectory(
 Файл даних : C:\Users\…\CrossApp\src\Cli\bin\Debug\net10.0\data\items.json
 > cd src/Cli; dotnet run -f net10.0 -- export                (з src/Cli)
 Файл даних : C:\Users\…\CrossApp\src\Cli\bin\Debug\net10.0\data\items.json
-> cd $env:TEMP; dotnet C:\…\src\Cli\bin\Debug\net10.0\Cli.dll report-top   (з довільного каталогу)
+> cd $HOME; dotnet "$HOME\CrossApp\src\Cli\bin\Debug\net10.0\Cli.dll" report-top   (з довільного каталогу)
 Файл даних : C:\Users\…\CrossApp\src\Cli\bin\Debug\net10.0\data\items.json
 ```
 Пошук літералів шляхів по `src`: `C:\` і `/home/` не знайдено. Зворотна коса риска трапляється лише в escape-послідовностях `\r`/`\n`, а не в шляхах
@@ -615,11 +618,13 @@ items.json (…\data\items.json):
 
 ### Де лежать user-secrets
 * У репозиторії є лише ідентифікатор: `src/Cli/Cli.csproj` → `<UserSecretsId>3f38b840-0083-4bad-8abb-ef2888214a4a</UserSecretsId>`.
-* Значення записане командою `dotnet user-secrets set "Integration:ApiKey" "local-dev-key" --project src/Cli` у файл поза репозиторієм:
+* Значення записується командою `dotnet user-secrets set "Integration:ApiKey" "<ваш-ключ>" --project src/Cli` у файл поза репозиторієм
+  (саме значення в репозиторії не згадується ніде, навіть у README):
   * Windows: `%APPDATA%\Microsoft\UserSecrets\3f38b840-0083-4bad-8abb-ef2888214a4a\secrets.json`;
   * Linux / macOS: `~/.microsoft/usersecrets/3f38b840-0083-4bad-8abb-ef2888214a4a/secrets.json`.
-* Перевірка: `dotnet user-secrets list --project src/Cli` → `Integration:ApiKey = local-dev-key`; `git status` після `set` — без змін;
-  `git grep local-dev-key` — порожньо. У консолі друкується лише `ApiKey: присутній, довжина 13`.
+* Перевірка: `dotnet user-secrets list --project src/Cli` показує `Integration:ApiKey = <ваш-ключ>`; `git status` після `set` — без змін;
+  `git grep "<ваш-ключ>"` — порожньо. У консолі програма друкує лише `ApiKey: присутній, довжина N`
+  (для навчального ключа з 13 символів — `довжина 13`).
 * Змінна середовища перекриває user-secrets: з `CROSSAPP_Integration__ApiKey=from-env` → `ApiKey: присутній, довжина 8`.
 * На новому комп'ютері (або після клонування) секрет треба задати знову: `dotnet user-secrets set …` або змінною. Без нього програма друкує `ApiKey: не заданий` і працює далі.
 
@@ -645,11 +650,101 @@ dotnet run --project src/Cli -f net10.0 -- --file report-low                    
 
 ### Самоперевірка
 1. Пошук `C:\` і `/home/` у `src` — порожньо (зворотна коса риска лише в `\r`/`\n`).
-2. Запуск з кореня solution, з `src/Cli` і з `%TEMP%` — той самий `…\bin\Debug\net10.0\data\items.json`.
+2. Запуск з кореня solution, з `src/Cli` і з домашнього каталогу (`$HOME`) — той самий `…\bin\Debug\net10.0\data\items.json`.
+   (`cd $env:TEMP` у PowerShell може не спрацювати, якщо ім'я користувача не латиницею: `TEMP` тоді зберігається
+   у короткій формі 8.3 на кшталт `C:\Users\0112~1\…`, і `Set-Location` її не відкриває.)
 3. Видалили `bin/.../data/` → `export` створив каталог і файл заново, без винятку (тест `FileStore_MissingDirectory_IsCreatedOnWrite`).
 4. Зіпсований `items.json` → `Файл пошкоджено: Файл …items.json має неправильний формат (рядок 2); виправте або видаліть його. (JsonException)`.
 5. `git status` після `user-secrets set` чистий; кирилиця у файлі читабельна (тест `FileStore_Add_WritesCamelCaseJsonWithReadableCyrillic_AndNoTmpFile`).
 6. `dotnet build` і `dotnet test` зелені: 39 запусків (28 з лабораторної 8 + 11 нових).
+
+## Minimal API: CRUD над Core, валідація, OpenAPI/Scalar (лабораторна 10)
+Варіант «Склад»: `/api/products` (`id, sku, name, unit, quantity`) + `GET /api/products/low-stock?threshold=5`.
+Друга точка входу — `src/Api` (ASP.NET Core, `net10.0`). `Cli` лишається робочим, обидва посилаються на той самий `Core`, який про HTTP не знає.
+
+### Запуск
+```
+dotnet run --project src/Api
+```
+Порт зафіксовано в `src/Api/Properties/launchSettings.json`: **http://localhost:5080**, середовище Development.
+Явно: `dotnet run --project src/Api --urls http://localhost:5080`. Якщо `Address already in use` — порт зайнятий іншим процесом, вкажіть інший у `--urls`.
+
+| Адреса | Що це |
+|---|---|
+| `/scalar/v1` | Scalar UI (лише Development) |
+| `/openapi/v1.json` | документ OpenAPI (лише Development) |
+| `/health` | `{"status":"ok"}` |
+
+Дані зберігаються в пам'яті й зникають після зупинки. У Development сховище заповнене 20 товарами з `SampleData` (`Catalog:SeedSampleData`), у Production — порожнє.
+
+### 1. Таблиця маршрутів
+| Метод | Шлях | Тіло | Коди |
+|---|---|---|---|
+| GET | `/api/products?page=1&pageSize=20&search=` | — | 200 `{ items, total }`, 400 |
+| GET | `/api/products/{id}` | — | 200, 404 |
+| POST | `/api/products` | `SaveProductRequest` | 201 + `Location`, 400, 409, 415 |
+| PUT | `/api/products/{id}` | `SaveProductRequest` | 200, 400, 404, 409, 415 |
+| DELETE | `/api/products/{id}` | — | 204, 404 |
+| GET | `/api/products/low-stock?threshold=5` | — | 200, 400 |
+
+`SaveProductRequest`: `sku` (обов'язковий, до 50), `name` (до 200), `unit` (до 20), `quantity` (обов'язкова, ≥ 0). `pageSize` — до 100.
+Неочікувана помилка — 500 `ProblemDetails` без деталей.
+
+### 2. Чому DTO окремо від доменної сутності
+`Product` має інваріанти, ціну, статус і примітку, яких клієнту не передаємо; його внутрішні зміни не повинні міняти JSON, на який спиратиметься Blazor.
+`Api.Contracts.ProductDto` окремий і від `Core.Dto.ProductDto`: той описує формат файлу. Вхідний DTO не має `id` — його призначає сервер.
+
+### 3. Приклади curl
+bash:
+```bash
+curl -i -X POST http://localhost:5080/api/products -H "Content-Type: application/json" \
+  -d '{"sku":"A-100","name":"Цемент М400","unit":"мішок","quantity":40}'
+curl -i http://localhost:5080/api/products/<id>
+curl -i -X PUT http://localhost:5080/api/products/<id> -H "Content-Type: application/json" \
+  -d '{"sku":"A-100","name":"Цемент М500","unit":"мішок","quantity":35}'
+curl -i -X DELETE http://localhost:5080/api/products/<id>
+curl -i "http://localhost:5080/api/products?page=1&pageSize=5&search=SSD"
+curl -i "http://localhost:5080/api/products/low-stock?threshold=5"
+```
+У Windows PowerShell `curl` — псевдонім `Invoke-WebRequest`, а лапки й кирилиця в аргументах `curl.exe` псуються. Тому тіло передаємо байтами UTF-8:
+```powershell
+$json = '{"sku":"A-100","name":"Цемент М400","unit":"мішок","quantity":40}'
+$p = Invoke-RestMethod http://localhost:5080/api/products -Method Post -ContentType "application/json" -Body ([Text.Encoding]::UTF8.GetBytes($json))
+Invoke-RestMethod "http://localhost:5080/api/products/$($p.id)"
+Invoke-RestMethod "http://localhost:5080/api/products/$($p.id)" -Method Delete
+curl.exe -i "http://localhost:5080/api/products/$($p.id)"     # 404
+```
+Фактичний вивід (POST, 400, 409):
+```
+HTTP/1.1 201 Created
+Location: /api/products/20EB7D99
+{"id":"20EB7D99","sku":"A-100","name":"Цемент М400","unit":"мішок","quantity":40}
+
+400 application/problem+json
+{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,
+ "errors":{"Sku":["Артикул обов'язковий."],"Unit":["Одиниця виміру обов'язкова, до 20 символів."],"Quantity":["Кількість не може бути від'ємною."]},"traceId":"…"}
+
+409 application/problem+json
+{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.10","title":"Порушено бізнес-правило.","status":409,"detail":"Артикул A-100 уже використовує інший товар.","traceId":"…"}
+```
+Готовий цикл create-read-update-delete — `src/Api/Api.http`. Id у відповідях великими літерами: так його нормалізує `Product`; пошук за id регістру не враховує.
+
+### 4. Час життя сервісів у DI
+`ICatalogStore` (`InMemoryCatalogStore`) — **Singleton**: дані живуть у самому об'єкті, зі Scoped чи Transient кожен запит бачив би новий порожній каталог.
+До Singleton звертаються паралельні запити, тому сховище захищене `lock`. `CatalogService` — теж Singleton: його `lock` робить «перевірити артикул і записати» однією дією
+і має бути спільним для всіх запитів. На тижні 11 `DbContext` вимагатиме Scoped — зміниться реєстрація й перевірка унікальності, а маршрути та DTO лишаться.
+
+### 5. Рішення, які варто знати
+* **Сховище синхронне.** Теорія лабораторної 10 згадує асинхронний контракт, але лабораторна 9 вимагає синхронного `ICatalogStore`, і приклади лабораторної 10 теж синхронні. Обгортати пам'ять у `Task` немає сенсу.
+* **PUT** створює нову сутність з тим самим id; ціна, примітка й статус не входять у контракт і зберігаються.
+* **DELETE** вилучає товар і з ненульовим залишком (`CatalogService.Delete`), як в очікуваних прикладах. Правило лабораторної 5 «лише з нульовим залишком» лишилося в `Remove` для Cli.
+* **Помилки розбору** (порожнє тіло, `"quantity":"abc"`) однаково дають 400 у Development і Production: `BadRequestHandler` + `ThrowOnBadRequest`.
+
+### Додаткові завдання
+1. Пагінація й пошук: `Core/Reports/ProductPage.cs`, відповідь `{ items, total }`.
+2. FluentValidation: `SaveProductRequestValidator`, викликається через `AddEndpointFilter<ValidationFilter<…>>`.
+3. `DomainException` → 409: `Errors/DomainExceptionHandler.cs` (`IExceptionHandler`).
+4. Інтеграційні тести `tests/Api.Tests` на `WebApplicationFactory`: 38 запусків. У `Core.Tests` додано `CatalogCrudTests` (11 запусків, разом 50).
 
 ## Мультитаргетинг (Multi-targeting)
 Проєкт налаштовано для збірки під кілька цільових фреймворків (TFM)[cite: 2]. Завдяки умовній компіляції (`#if NET10_0_OR_GREATER`), програма виводить різні дані залежно від версії[cite: 2]. 

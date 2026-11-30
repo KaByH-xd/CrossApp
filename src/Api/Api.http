@@ -1,0 +1,60 @@
+@host = http://localhost:5080
+
+### Стан сервісу
+GET {{host}}/health
+
+### Список: сторінка й пошук
+GET {{host}}/api/products?page=1&pageSize=5&search=кабель
+
+### Варіант «Склад»: дефіцит
+GET {{host}}/api/products/low-stock?threshold=5
+
+### 1. CREATE -> 201 + Location
+# @name create
+POST {{host}}/api/products
+Content-Type: application/json
+
+{ "sku": "A-100", "name": "Цемент М400", "unit": "мішок", "quantity": 40 }
+
+### 2. READ -> 200
+GET {{host}}/api/products/{{create.response.body.$.id}}
+
+### 3. UPDATE -> 200
+PUT {{host}}/api/products/{{create.response.body.$.id}}
+Content-Type: application/json
+
+{ "sku": "A-100", "name": "Цемент М500", "unit": "мішок", "quantity": 35 }
+
+### 3а. PUT із порожньою назвою -> 400
+PUT {{host}}/api/products/{{create.response.body.$.id}}
+Content-Type: application/json
+
+{ "sku": "A-100", "name": "", "unit": "мішок", "quantity": 35 }
+
+### 4. DELETE -> 204
+DELETE {{host}}/api/products/{{create.response.body.$.id}}
+
+### 5. READ після DELETE -> 404
+GET {{host}}/api/products/{{create.response.body.$.id}}
+
+### Валідація -> 400 (Sku, Unit, Quantity)
+POST {{host}}/api/products
+Content-Type: application/json
+
+{ "sku": "", "name": "X", "unit": "", "quantity": -1 }
+
+### Не той тип -> 400 (Quantity)
+POST {{host}}/api/products
+Content-Type: application/json
+
+{ "sku": "A-1", "name": "X", "unit": "шт", "quantity": "abc" }
+
+### Порожнє тіло -> 400
+POST {{host}}/api/products
+Content-Type: application/json
+
+### Зайнятий артикул -> 409 (P-001 є в демонстраційних даних Development)
+POST {{host}}/api/products
+Content-Type: application/json
+
+{ "sku": "P-001", "name": "Дубль", "unit": "шт", "quantity": 1 }

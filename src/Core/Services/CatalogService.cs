@@ -182,6 +182,75 @@ public sealed class CatalogService(ICatalogStore store, params INotificationSink
         OnChanged(product, CatalogChangeKind.Removed, 0);
     }
 
+    // ═════════════ Лабораторна 10: операції для HTTP API ═════════════
+    // «Перевірити й записати» — дві дії зі сховищем. Lock робить їх однією: два одночасні POST з однаковим
+    // артикулом не пройдуть обидва, а DELETE не вклиниться між перевіркою і записом у PUT.
+    private readonly Lock _writeGate = new();
+
+    /// <summary>POST: новий товар зі згенерованим id. Зайнятий артикул → DomainException (у Api — 409).</summary>
+    public Product Register(string sku, string name, string unit, int quantity)
+    {
+        Product product;
+        lock (_writeGate)
+        {
+            string id;
+            do id = Guid.NewGuid().ToString("N")[..8];
+            while (_store.GetById(id) is not null);
+
+            product = Product.Create(id, name, 0m, quantity, note: null, unit, sku);
+            EnsureSkuIsFree(product);
+            _store.Add(product);
+        }
+        OnChanged(product, CatalogChangeKind.Added, quantity); // поза lock: обробник може бути повільним
+        return product;
+    }
+
+    /// <summary>
+    /// PUT: замінює запис новою валідною сутністю з тим самим id; null — такого id немає.
+    /// Ціна, примітка і статус не входять у контракт API, тому зберігаються, а не обнуляються.
+    /// </summary>
+    public Product? Replace(string id, string sku, string name, string unit, int quantity)
+    {
+        Product replacement;
+        int delta;
+        lock (_writeGate)
+        {
+            Product? current = _store.GetById(id);
+            if (current is null)
+                return null;
+
+            replacement = Product.FromDto(current.ToDto() with { Sku = sku, Name = name, Unit = unit, Quantity = quantity });
+            EnsureSkuIsFree(replacement);
+            delta = quantity - current.Quantity;
+            _store.Update(replacement);
+        }
+        OnChanged(replacement, CatalogChangeKind.Updated, delta);
+        return replacement;
+    }
+
+    /// <summary>
+    /// DELETE: вилучає запис разом із залишком (списання); false — такого id немає.
+    /// Відрізняється від <see cref="Remove"/>, який за правилом лабораторної 5 вимагає нульового залишку.
+    /// </summary>
+    public bool Delete(string id)
+    {
+        Product? current;
+        lock (_writeGate)
+        {
+            current = _store.GetById(id);
+            if (current is null || !_store.Remove(id))
+                return false;
+        }
+        OnChanged(current, CatalogChangeKind.Removed, -current.Quantity);
+        return true;
+    }
+
+    private void EnsureSkuIsFree(Product candidate)
+    {
+        if (_store.List().Any(p => p.Id != candidate.Id && p.Sku == candidate.Sku))
+            throw new DomainException($"Артикул {candidate.Sku} уже використовує інший товар.");
+    }
+
     public IReadOnlyList<Product> All() => _store.List();
 
     public Product? Find(string id) => _store.GetById(id);

@@ -15,9 +15,12 @@ public enum CatalogChangeKind
     /// <summary>Видача: залишок зменшився (Delta &lt; 0).</summary>
     Issued,
 
-    /// <summary>Товар видалено з каталогу (залишок на момент видалення нульовий, Delta = 0).</summary>
+    /// <summary>Товар видалено з каталогу (Delta = 0, а в разі списання через Delete — мінус залишок).</summary>
     Removed,
 
     /// <summary>Змінено ціну; залишок не змінюється (Delta = 0), нова ціна — у PriceAfter.</summary>
-    Repriced
+    Repriced,
+
+    /// <summary>Запис замінено повністю (PUT, лабораторна 10); Delta — різниця залишків.</summary>
+    Updated
 }
