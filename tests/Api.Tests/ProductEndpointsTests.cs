@@ -5,39 +5,64 @@ using System.Text.Json;
 using Api.Contracts;
 using Core.Abstractions;
 using Core.Domain;
-using Core.Storage;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Api.Tests;
 
 /// <summary>
-/// Додаткове завдання 4: справжній конвеєр Api у пам'яті (без порту й мережі).
-/// xUnit створює новий екземпляр класу на кожен тест, тож у кожного тесту власне порожнє сховище.
+/// Додаткове завдання 4 (тиждень 10): справжній конвеєр Api у пам'яті (без порту й мережі).
+/// Тиждень 11: сховище справжнє — SQLite у тимчасовому файлі, схему створюють міграції під час запуску
+/// в Development. xUnit створює новий екземпляр класу на кожен тест, тож у кожного тесту власна база.
 /// </summary>
 public sealed class ProductEndpointsTests : IDisposable
 {
     private const string Url = "/api/products";
     private static readonly SaveProductRequest Cement = new("A-100", "Цемент М400", "мішок", 40);
 
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "crossapp-api-tests", Guid.NewGuid().ToString("N"));
     private readonly List<WebApplicationFactory<Program>> _factories = [];
     private readonly HttpClient _client;
 
-    public ProductEndpointsTests() => _client = CreateClient("Development", new InMemoryCatalogStore());
+    public ProductEndpointsTests() => _client = CreateClient("Development");
 
-    public void Dispose() => _factories.ForEach(f => f.Dispose());
+    private string DatabasePath => Path.Combine(_root, "data", "app.db");
 
-    private HttpClient CreateClient(string environment, ICatalogStore store)
+    public void Dispose()
+    {
+        _factories.ForEach(f => f.Dispose());
+        SqliteConnection.ClearAllPools(); // відпустити файл бази, щоб його можна було видалити
+        try { Directory.Delete(_root, recursive: true); }
+        catch (IOException) { }
+    }
+
+    /// <summary>
+    /// Api з базою в тимчасовому каталозі тесту (ConnectionStrings:AppDb — як у appsettings, лише шлях інший)
+    /// і без демонстраційних даних. <paramref name="replace"/> підміняє залежності, як ConfigureTestServices.
+    /// </summary>
+    private HttpClient CreateClient(string environment, Action<IServiceCollection>? replace = null) =>
+        CreateFactory(environment, replace).CreateClient();
+
+    private WebApplicationFactory<Program> CreateFactory(string environment, Action<IServiceCollection>? replace = null,
+        string? databasePath = null, bool seed = false)
     {
         WebApplicationFactory<Program> factory = new WebApplicationFactory<Program>().WithWebHostBuilder(host =>
         {
             host.UseEnvironment(environment);
-            host.ConfigureTestServices(services => services.AddSingleton(store)); // остання реєстрація перемагає
+            host.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:AppDb"] = $"Data Source={databasePath ?? DatabasePath}",
+                ["Catalog:SeedSampleData"] = seed ? "true" : "false"
+            }));
+            if (replace is not null)
+                host.ConfigureTestServices(replace); // остання реєстрація перемагає
         });
         _factories.Add(factory);
-        return factory.CreateClient();
+        return factory;
     }
 
     private async Task<ProductDto> CreateAsync(SaveProductRequest request)
@@ -148,7 +173,7 @@ public sealed class ProductEndpointsTests : IDisposable
     [InlineData("Production", """{"sku":"A","name":"X","unit":"шт","quantity":"abc"}""", "Quantity")]
     public async Task Post_UnreadableBody_Returns400(string environment, string body, string? expectedKey)
     {
-        HttpClient client = CreateClient(environment, new InMemoryCatalogStore());
+        HttpClient client = CreateClient(environment);
 
         HttpResponseMessage response = await client.PostAsync(Url, Json(body));
 
@@ -254,7 +279,8 @@ public sealed class ProductEndpointsTests : IDisposable
     [InlineData("Production")]
     public async Task UnexpectedException_Returns500_WithoutDetails(string environment)
     {
-        HttpClient client = CreateClient(environment, new FailingStore());
+        HttpClient client = CreateClient(environment,
+            services => services.AddScoped<IAsyncCatalogStore>(_ => new FailingStore()));
 
         HttpResponseMessage response = await client.GetAsync(Url);
 
@@ -270,7 +296,7 @@ public sealed class ProductEndpointsTests : IDisposable
     [InlineData("Production", HttpStatusCode.NotFound)]
     public async Task OpenApiAndScalar_AreAvailableOnlyInDevelopment(string environment, HttpStatusCode expected)
     {
-        HttpClient client = CreateClient(environment, new InMemoryCatalogStore());
+        HttpClient client = CreateClient(environment);
 
         Assert.Equal(expected, (await client.GetAsync("/openapi/v1.json")).StatusCode);
         Assert.Equal(expected, (await client.GetAsync("/scalar/v1")).StatusCode);
@@ -293,22 +319,124 @@ public sealed class ProductEndpointsTests : IDisposable
             "get /api/products 200,400",
             "get /api/products/low-stock 200,400",
             "get /api/products/{id} 200,404",
+            "get /api/products/{id}/receipts 200,404",
             "post /api/products 201,400,409",
+            "post /api/products/{id}/receipts 200,400,404,409",
             "put /api/products/{id} 200,400,404,409"
         ], actual);
     }
 
+    // ═════════════ Лабораторна 11: SQLite ═════════════
+
+    [Fact] // завдання 8 / DoD 2: POST, «Ctrl+C», новий запуск з тим самим файлом — GET списку бачить запис
+    public async Task Data_SurvivesApiRestart()
+    {
+        ProductDto created = await CreateAsync(Cement);
+        _factories[0].Dispose(); // зупинка першого екземпляра Api
+
+        HttpClient restarted = CreateClient("Development");
+        var page = await restarted.GetFromJsonAsync<PagedResponse<ProductDto>>(Url);
+
+        Assert.Equal(created, Assert.Single(page!.Items));
+        Assert.True(File.Exists(DatabasePath)); // база саме там, куди вказує ConnectionStrings:AppDb
+    }
+
+    [Fact] // самоперевірка 5: одночасні POST з одним артикулом — один 201, решта 409, жодного 500
+    public async Task ParallelPostsWithSameSku_OneCreated_OthersConflict()
+    {
+        HttpResponseMessage[] responses = await Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(i => _client.PostAsJsonAsync(Url, Cement with { Name = $"Цемент {i}" })));
+
+        Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Created);
+        Assert.All(responses.Where(r => r.StatusCode != HttpStatusCode.Created),
+            r => Assert.Equal(HttpStatusCode.Conflict, r.StatusCode));
+    }
+
+    [Fact] // варіант «Склад», 1:N: створення пише першу партію, надходження — наступні, PUT — жодної
+    public async Task Receipts_AreJournaled_AndIncreaseQuantity()
+    {
+        ProductDto created = await CreateAsync(Cement);
+        string url = $"{Url}/{created.Id}";
+
+        HttpResponseMessage receive = await _client.PostAsJsonAsync($"{url}/receipts", new ReceiveStockRequest(10));
+        await _client.PutAsJsonAsync(url, Cement with { Quantity = 20 });
+
+        Assert.Equal(HttpStatusCode.OK, receive.StatusCode);
+        Assert.Equal(50, (await receive.Content.ReadFromJsonAsync<ProductDto>())!.Quantity);
+        var receipts = await _client.GetFromJsonAsync<List<StockReceiptDto>>($"{url}/receipts");
+        Assert.Equal([40, 10], receipts!.Select(r => r.Amount));
+        Assert.Equal(20, (await _client.GetFromJsonAsync<ProductDto>(url))!.Quantity);
+    }
+
+    [Theory]
+    [InlineData("""{"amount":0}""", "Amount")]
+    [InlineData("""{"amount":-3}""", "Amount")]
+    [InlineData("""{}""", "Amount")]
+    public async Task Receive_InvalidAmount_Returns400(string body, string expectedKey)
+    {
+        ProductDto created = await CreateAsync(Cement);
+
+        HttpResponseMessage response = await _client.PostAsync($"{Url}/{created.Id}/receipts", Json(body));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal([expectedKey], await ErrorKeysAsync(response));
+    }
+
+    [Fact]
+    public async Task Receipts_ForUnknownProduct_Return404()
+    {
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await _client.PostAsJsonAsync($"{Url}/nope/receipts", new ReceiveStockRequest(1))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync($"{Url}/nope/receipts")).StatusCode);
+    }
+
+    [Fact] // DELETE видаляє і журнал (каскад); новий товар із тим самим артикулом починає журнал з нуля
+    public async Task Delete_RemovesReceipts()
+    {
+        ProductDto first = await CreateAsync(Cement);
+        await _client.DeleteAsync($"{Url}/{first.Id}");
+
+        ProductDto second = await CreateAsync(Cement with { Quantity = 0 });
+
+        Assert.Empty((await _client.GetFromJsonAsync<List<StockReceiptDto>>($"{Url}/{second.Id}/receipts"))!);
+    }
+
+    [Fact] // у Development демонстраційні дані потрапляють у порожню базу один раз, не при кожному запуску
+    public async Task SampleData_IsSeededOnlyIntoEmptyDatabase()
+    {
+        WebApplicationFactory<Program> Seeded() => CreateFactory("Development", seed: true);
+
+        int first = (await Seeded().CreateClient().GetFromJsonAsync<PagedResponse<ProductDto>>(Url))!.Total;
+        int second = (await Seeded().CreateClient().GetFromJsonAsync<PagedResponse<ProductDto>>(Url))!.Total;
+
+        Assert.Equal((20, 20), (first, second));
+    }
+
+    [Fact] // Production не застосовує міграції сам: без `database update` — 500 без подробиць, а не текст SQLite
+    public async Task Production_WithoutMigrations_Returns500WithoutDatabaseDetails()
+    {
+        HttpClient client = CreateFactory("Production", databasePath: Path.Combine(_root, "prod", "app.db")).CreateClient();
+
+        HttpResponseMessage response = await client.GetAsync(Url);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        string body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("no such table", body);
+        Assert.DoesNotContain("SQLite", body);
+    }
+
     /// <summary>Сховище, що завжди падає: у тексті винятку — «внутрішній шлях», якого клієнт бачити не повинен.</summary>
-    private sealed class FailingStore : ICatalogStore
+    private sealed class FailingStore : IAsyncCatalogStore
     {
         public const string Secret = "internal-db-path";
 
-        private static InvalidOperationException Fail() => new(Secret);
+        private static Task<T> Fail<T>() => Task.FromException<T>(new InvalidOperationException(Secret));
 
-        public IReadOnlyList<Product> List() => throw Fail();
-        public Product? GetById(string id) => throw Fail();
-        public void Add(Product item) => throw Fail();
-        public void Update(Product item) => throw Fail();
-        public bool Remove(string id) => throw Fail();
+        public Task<IReadOnlyList<Product>> ListAsync(CancellationToken ct = default) => Fail<IReadOnlyList<Product>>();
+        public Task<Product?> GetByIdAsync(string id, CancellationToken ct = default) => Fail<Product?>();
+        public Task<Product?> GetBySkuAsync(string sku, CancellationToken ct = default) => Fail<Product?>();
+        public Task AddAsync(Product item, CancellationToken ct = default) => Fail<bool>();
+        public Task<bool> UpdateAsync(Product item, CancellationToken ct = default) => Fail<bool>();
+        public Task<bool> RemoveAsync(string id, CancellationToken ct = default) => Fail<bool>();
     }
 }

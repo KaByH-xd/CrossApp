@@ -490,3 +490,12 @@ data/*.tmp
 *.json.tmp
 # user-secrets живуть у профілі користувача (%APPDATA%/Microsoft/UserSecrets); локальна копія теж не комітиться.
 secrets.json
+
+# ── Лабораторна 11 ──
+# Файл SQLite відтворюється міграціями (dotnet ef database update), тому в git не потрапляє.
+# -shm і -wal — службові файли SQLite (спільна пам'ять і журнал запису), що з'являються поруч із базою.
+# Міграції (src/Infrastructure/Migrations) комітяться.
+*.db
+*.db-shm
+*.db-wal
+*.db-journal

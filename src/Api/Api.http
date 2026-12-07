@@ -31,6 +31,15 @@ Content-Type: application/json
 
 { "sku": "A-100", "name": "", "unit": "мішок", "quantity": 35 }
 
+### 3б. Лабораторна 11: надходження партії -> 200 (залишок 35 + 10 = 45)
+POST {{host}}/api/products/{{create.response.body.$.id}}/receipts
+Content-Type: application/json
+
+{ "amount": 10 }
+
+### 3в. Журнал надходжень (Batches): партія при створенні (40) і надходження (10); PUT партій не додає
+GET {{host}}/api/products/{{create.response.body.$.id}}/receipts
+
 ### 4. DELETE -> 204
 DELETE {{host}}/api/products/{{create.response.body.$.id}}
 

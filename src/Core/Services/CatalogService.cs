@@ -194,7 +194,7 @@ public sealed class CatalogService(ICatalogStore store, params INotificationSink
         lock (_writeGate)
         {
             string id;
-            do id = Guid.NewGuid().ToString("N")[..8];
+            do id = CatalogRules.NewId();
             while (_store.GetById(id) is not null);
 
             product = Product.Create(id, name, 0m, quantity, note: null, unit, sku);
@@ -219,7 +219,7 @@ public sealed class CatalogService(ICatalogStore store, params INotificationSink
             if (current is null)
                 return null;
 
-            replacement = Product.FromDto(current.ToDto() with { Sku = sku, Name = name, Unit = unit, Quantity = quantity });
+            replacement = CatalogRules.Replace(current, sku, name, unit, quantity);
             EnsureSkuIsFree(replacement);
             delta = quantity - current.Quantity;
             _store.Update(replacement);
@@ -248,7 +248,7 @@ public sealed class CatalogService(ICatalogStore store, params INotificationSink
     private void EnsureSkuIsFree(Product candidate)
     {
         if (_store.List().Any(p => p.Id != candidate.Id && p.Sku == candidate.Sku))
-            throw new DomainException($"Артикул {candidate.Sku} уже використовує інший товар.");
+            throw CatalogRules.SkuTaken(candidate.Sku);
     }
 
     public IReadOnlyList<Product> All() => _store.List();

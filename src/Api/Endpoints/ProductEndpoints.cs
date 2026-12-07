@@ -10,8 +10,9 @@ namespace Api.Endpoints;
 
 /// <summary>
 /// Маршрути /api/products. Сховище й сервіс приходять параметрами з DI, назовні йде лише ProductDto.
-/// Читання бере ICatalogStore, зміни — CatalogService (бізнес-правила, події). ICatalogStore синхронний
-/// (лабораторна 9, і приклади лабораторної 10), тому обробники не загортають його у Task штучно.
+/// Лабораторна 11: маршрути, DTO і JSON — ті самі, що на тижні 10; змінилося лише сховище (SQLite)
+/// і те, що виклики тепер асинхронні (додаткове завдання): обробник чекає на базу через await
+/// і передає CancellationToken запиту — якщо клієнт розірвав з'єднання, SQL-команда скасовується.
 /// </summary>
 public static class ProductEndpoints
 {
@@ -34,7 +35,7 @@ public static class ProductEndpoints
             .AddOpenApiOperationTransformer((operation, _, _) => // замість застарілого WithOpenApi()
             {
                 operation.Description = "Id призначає сервер. Адреса нового товару — у заголовку Location. "
-                                        + "Зайнятий артикул — 409.";
+                                        + "Зайнятий артикул — 409. Ненульовий залишок записується як перша партія.";
                 return Task.CompletedTask;
             });
         group.MapPut("/{id}", Replace).WithName("ReplaceProduct")
@@ -42,11 +43,19 @@ public static class ProductEndpoints
             .AddEndpointFilter<ValidationFilter<SaveProductRequest>>()
             .ProducesProblem(StatusCodes.Status409Conflict);
         group.MapDelete("/{id}", Delete).WithName("DeleteProduct")
-            .WithSummary("Видалити товар");
+            .WithSummary("Видалити товар (разом із журналом партій)");
+
+        // Лабораторна 11, варіант «Склад»: зв'язок 1:N Products → Batches через HTTP.
+        group.MapPost("/{id}/receipts", Receive).WithName("ReceiveStock")
+            .WithSummary("Прийняти партію: залишок зростає, у журнал додається рядок")
+            .AddEndpointFilter<ValidationFilter<ReceiveStockRequest>>()
+            .ProducesProblem(StatusCodes.Status409Conflict);
+        group.MapGet("/{id}/receipts", GetReceipts).WithName("GetReceipts")
+            .WithSummary("Журнал надходжень товару");
     }
 
-    private static Results<Ok<PagedResponse<ProductDto>>, ValidationProblem> GetPage(
-        ICatalogStore store, int page = 1, int pageSize = 20, string? search = null)
+    private static async Task<Results<Ok<PagedResponse<ProductDto>>, ValidationProblem>> GetPage(
+        IAsyncCatalogStore store, CancellationToken ct, int page = 1, int pageSize = 20, string? search = null)
     {
         var errors = new Dictionary<string, string[]>();
         if (page < 1)
@@ -56,13 +65,15 @@ public static class ProductEndpoints
         if (errors.Count > 0)
             return TypedResults.ValidationProblem(errors);
 
-        ProductPage result = ProductPage.From(store.List(), page, pageSize, search);
+        // Пошук без урахування регістру й для кирилиці: SQLite-функції lower/LIKE так уміють лише з латиницею,
+        // тому фільтр і сторінки рахує ProductPage у пам'яті (для навчального каталогу це прийнятно).
+        ProductPage result = ProductPage.From(await store.ListAsync(ct), page, pageSize, search);
         return TypedResults.Ok(new PagedResponse<ProductDto>(
             result.Items.Select(ProductDto.From).ToList(), result.Total));
     }
 
-    private static Results<Ok<List<ProductDto>>, ValidationProblem> GetLowStock(
-        ICatalogStore store, int threshold = 5)
+    private static async Task<Results<Ok<List<ProductDto>>, ValidationProblem>> GetLowStock(
+        IAsyncCatalogStore store, CancellationToken ct, int threshold = 5)
     {
         if (threshold < 0)
             return TypedResults.ValidationProblem(new Dictionary<string, string[]>
@@ -71,30 +82,47 @@ public static class ProductEndpoints
             });
 
         // Звіт тижня 7 вирішує, що і в якому порядку; тут лише мапінг у контракт API.
-        Dictionary<string, Product> byId = store.List().ToDictionary(p => p.Id);
+        Dictionary<string, Product> byId = (await store.ListAsync(ct)).ToDictionary(p => p.Id);
         return TypedResults.Ok(ReportService.LowStock(byId.Values, threshold)
             .Select(line => ProductDto.From(byId[line.Id])).ToList());
     }
 
-    private static Results<Ok<ProductDto>, NotFound> GetById(string id, ICatalogStore store) =>
-        store.GetById(id) is { } found
+    private static async Task<Results<Ok<ProductDto>, NotFound>> GetById(
+        string id, IAsyncCatalogStore store, CancellationToken ct) =>
+        await store.GetByIdAsync(id, ct) is { } found
             ? TypedResults.Ok(ProductDto.From(found))
             : TypedResults.NotFound();
 
     // Quantity!.Value безпечно: ValidationFilter уже відхилив запит без кількості.
-    private static Results<Created<ProductDto>, ValidationProblem> Create(
-        SaveProductRequest request, CatalogService service)
+    private static async Task<Results<Created<ProductDto>, ValidationProblem>> Create(
+        SaveProductRequest request, AsyncCatalogService service, CancellationToken ct)
     {
-        Product created = service.Register(request.Sku, request.Name, request.Unit, request.Quantity!.Value);
+        Product created = await service.RegisterAsync(request.Sku, request.Name, request.Unit,
+            request.Quantity!.Value, ct);
         return TypedResults.Created($"/api/products/{created.Id}", ProductDto.From(created));
     }
 
-    private static Results<Ok<ProductDto>, NotFound, ValidationProblem> Replace(
-        string id, SaveProductRequest request, CatalogService service) =>
-        service.Replace(id, request.Sku, request.Name, request.Unit, request.Quantity!.Value) is { } replaced
+    private static async Task<Results<Ok<ProductDto>, NotFound, ValidationProblem>> Replace(
+        string id, SaveProductRequest request, AsyncCatalogService service, CancellationToken ct) =>
+        await service.ReplaceAsync(id, request.Sku, request.Name, request.Unit, request.Quantity!.Value, ct)
+            is { } replaced
             ? TypedResults.Ok(ProductDto.From(replaced))
             : TypedResults.NotFound();
 
-    private static Results<NoContent, NotFound> Delete(string id, CatalogService service) =>
-        service.Delete(id) ? TypedResults.NoContent() : TypedResults.NotFound();
+    private static async Task<Results<NoContent, NotFound>> Delete(
+        string id, AsyncCatalogService service, CancellationToken ct) =>
+        await service.DeleteAsync(id, ct) ? TypedResults.NoContent() : TypedResults.NotFound();
+
+    // Amount!.Value безпечно: ValidationFilter відхилив запит без кількості або з кількістю ≤ 0.
+    private static async Task<Results<Ok<ProductDto>, NotFound, ValidationProblem>> Receive(
+        string id, ReceiveStockRequest request, AsyncCatalogService service, CancellationToken ct) =>
+        await service.ReceiveAsync(id, request.Amount!.Value, ct) is { } product
+            ? TypedResults.Ok(ProductDto.From(product))
+            : TypedResults.NotFound();
+
+    private static async Task<Results<Ok<List<StockReceiptDto>>, NotFound>> GetReceipts(
+        string id, AsyncCatalogService service, CancellationToken ct) =>
+        await service.ReceiptsAsync(id, ct) is { } receipts
+            ? TypedResults.Ok(receipts.Select(StockReceiptDto.From).ToList())
+            : TypedResults.NotFound();
 }

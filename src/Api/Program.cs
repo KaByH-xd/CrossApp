@@ -6,8 +6,10 @@ using Api.Validation;
 using Core;
 using Core.Abstractions;
 using Core.Services;
-using Core.Storage;
 using FluentValidation;
+using Infrastructure;
+using Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -27,14 +29,47 @@ builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true)
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
 
-// Singleton: дані живуть у пам'яті, тож усім запитам потрібен один і той самий екземпляр (він потокобезпечний).
-// Сервіс теж Singleton: його lock має бути спільним для всіх запитів.
-builder.Services.AddSingleton<ICatalogStore>(sp => new InMemoryCatalogStore(
-    sp.GetRequiredService<IConfiguration>().GetValue<bool>("Catalog:SeedSampleData") ? SampleData.Products() : null));
-builder.Services.AddSingleton(sp => new CatalogService(sp.GetRequiredService<ICatalogStore>()));
+// ── Лабораторна 11: SQLite через EF Core ──
+// Рядок підключення — ConnectionStrings:AppDb (appsettings / змінна ConnectionStrings__AppDb / --ConnectionStrings:AppDb).
+// Відносний шлях рахується від ContentRootPath. Опції будуються один раз (optionsLifetime: Singleton),
+// уже з остаточною конфігурацією; сам DbContext — Scoped: свій екземпляр на кожен HTTP-запит.
+builder.Services.AddDbContext<AppDbContext>(
+    (sp, options) => options.UseSqlite(SqliteDatabase.ResolveConnectionString(
+        sp.GetRequiredService<IConfiguration>().GetConnectionString(SqliteDatabase.ConnectionStringName),
+        sp.GetRequiredService<IHostEnvironment>().ContentRootPath)),
+    contextLifetime: ServiceLifetime.Scoped,
+    optionsLifetime: ServiceLifetime.Singleton);
+
+// Одне сховище на запит за трьома контрактами Core: синхронним ICatalogStore (тиждень 5, ним
+// заповнюються демонстраційні дані) і асинхронними (додаткове завдання, ними працюють маршрути).
+builder.Services.AddScoped<EfCatalogStore>();
+builder.Services.AddScoped<ICatalogStore>(sp => sp.GetRequiredService<EfCatalogStore>());
+builder.Services.AddScoped<IAsyncCatalogStore>(sp => sp.GetRequiredService<EfCatalogStore>());
+builder.Services.AddScoped<IStockReceiptStore>(sp => sp.GetRequiredService<EfCatalogStore>());
+builder.Services.AddScoped<AsyncCatalogService>(); // залежить від Scoped-сховища, тому теж Scoped
+builder.Services.AddSingleton(TimeProvider.System);
+
 builder.Services.AddSingleton<IValidator<SaveProductRequest>, SaveProductRequestValidator>();
+builder.Services.AddSingleton<IValidator<ReceiveStockRequest>, ReceiveStockRequestValidator>();
 
 var app = builder.Build();
+
+// Схема бази — міграціями, не EnsureCreated. У Development вони застосовуються під час запуску,
+// у Production — окремою командою `dotnet ef database update` (або SQL-скриптом) до запуску Api.
+using (IServiceScope scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    if (app.Environment.IsDevelopment())
+        db.Database.Migrate();
+
+    // Демонстраційні дані — лише в порожню базу і лише якщо так задано (Development: true).
+    if (app.Configuration.GetValue<bool>("Catalog:SeedSampleData") && !db.Products.Any())
+    {
+        ICatalogStore store = scope.ServiceProvider.GetRequiredService<ICatalogStore>();
+        foreach (var product in SampleData.Products())
+            store.Add(product);
+    }
+}
 
 app.UseExceptionHandler();
 app.UseStatusCodePages(); // порожні 404/405 теж отримують тіло ProblemDetails
