@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
-using Api.Contracts;
+using Contracts;
 using Core.Abstractions;
 using Core.Domain;
 using Microsoft.AspNetCore.Hosting;
@@ -48,7 +48,7 @@ public sealed class ProductEndpointsTests : IDisposable
         CreateFactory(environment, replace).CreateClient();
 
     private WebApplicationFactory<Program> CreateFactory(string environment, Action<IServiceCollection>? replace = null,
-        string? databasePath = null, bool seed = false)
+        string? databasePath = null, bool seed = false, IReadOnlyDictionary<string, string?>? settings = null)
     {
         WebApplicationFactory<Program> factory = new WebApplicationFactory<Program>().WithWebHostBuilder(host =>
         {
@@ -58,6 +58,8 @@ public sealed class ProductEndpointsTests : IDisposable
                 ["ConnectionStrings:AppDb"] = $"Data Source={databasePath ?? DatabasePath}",
                 ["Catalog:SeedSampleData"] = seed ? "true" : "false"
             }));
+            if (settings is not null)
+                host.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(settings));
             if (replace is not null)
                 host.ConfigureTestServices(replace); // остання реєстрація перемагає
         });
@@ -245,7 +247,26 @@ public sealed class ProductEndpointsTests : IDisposable
         Assert.Equal(["C-3", "C-4"], page.Items.Select(p => p.Sku));
     }
 
+    [Theory] // лабораторна 12, додаткове 2: сортування на боці Api
+    [InlineData("", "A-100,S-1,S-2")]
+    [InlineData("?sort=-sku", "S-2,S-1,A-100")]
+    [InlineData("?sort=quantity", "S-2,S-1,A-100")]
+    [InlineData("?sort=-QUANTITY", "A-100,S-1,S-2")]
+    [InlineData("?sort=name", "S-1,S-2,A-100")]
+    public async Task Get_Sorts(string query, string expected)
+    {
+        await CreateAsync(new SaveProductRequest("S-2", "Брус", "м", 1));
+        await CreateAsync(new SaveProductRequest("S-1", "Анкер", "шт", 10));
+        await CreateAsync(Cement); // «Цемент М400», 40
+
+        var page = await _client.GetFromJsonAsync<PagedResponse<ProductDto>>(Url + query);
+
+        Assert.Equal(expected, string.Join(',', page!.Items.Select(p => p.Sku)));
+    }
+
     [Theory]
+    [InlineData("?sort=price", "sort")]
+    [InlineData("?sort=-", "sort")]
     [InlineData("?page=0", "page")]
     [InlineData("?pageSize=0", "pageSize")]
     [InlineData("?pageSize=101", "pageSize")]
@@ -423,6 +444,63 @@ public sealed class ProductEndpointsTests : IDisposable
         string body = await response.Content.ReadAsStringAsync();
         Assert.DoesNotContain("no such table", body);
         Assert.DoesNotContain("SQLite", body);
+    }
+
+    // ═════════════ Лабораторна 12: CORS для Web-клієнта ═════════════
+
+    private static HttpRequestMessage Preflight(string origin, string method = "POST")
+    {
+        var request = new HttpRequestMessage(HttpMethod.Options, Url);
+        request.Headers.Add("Origin", origin);
+        request.Headers.Add("Access-Control-Request-Method", method);
+        request.Headers.Add("Access-Control-Request-Headers", "content-type");
+        return request;
+    }
+
+    [Theory] // origin Web з appsettings.json (Cors:WebOrigin) дозволено для будь-якого методу і заголовка
+    [InlineData("POST")]
+    [InlineData("PUT")]
+    [InlineData("DELETE")]
+    public async Task Cors_Preflight_FromWebOrigin_IsAllowed(string method)
+    {
+        HttpResponseMessage response = await _client.SendAsync(Preflight("http://localhost:5090", method));
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal("http://localhost:5090", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        Assert.Contains(method, response.Headers.GetValues("Access-Control-Allow-Methods").Single());
+    }
+
+    [Fact]
+    public async Task Cors_SimpleGet_FromWebOrigin_GetsAllowOriginHeader()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, Url);
+        request.Headers.Add("Origin", "http://localhost:5090");
+
+        HttpResponseMessage response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("http://localhost:5090", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+    }
+
+    [Fact] // чужий origin: Api відповідає, але без дозволу — браузер такий запит заблокує
+    public async Task Cors_OtherOrigin_IsNotAllowed()
+    {
+        HttpResponseMessage response = await _client.SendAsync(Preflight("http://evil.test"));
+
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
+    }
+
+    [Fact] // origin — з конфігурації, а не з коду: інший Cors:WebOrigin замінює типовий
+    public async Task Cors_Origin_ComesFromConfiguration()
+    {
+        HttpClient client = CreateFactory("Development",
+            settings: new Dictionary<string, string?> { ["Cors:WebOrigin"] = "http://web.test:7000" }).CreateClient();
+
+        HttpResponseMessage configured = await client.SendAsync(Preflight("http://web.test:7000"));
+        HttpResponseMessage old = await client.SendAsync(Preflight("http://localhost:5090"));
+
+        Assert.Equal("http://web.test:7000", configured.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        Assert.False(old.Headers.Contains("Access-Control-Allow-Origin"));
     }
 
     /// <summary>Сховище, що завжди падає: у тексті винятку — «внутрішній шлях», якого клієнт бачити не повинен.</summary>

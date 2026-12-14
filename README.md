@@ -14,6 +14,9 @@
 * `src/Infrastructure` — сховище на EF Core + SQLite і міграції (лабораторна 11); залежить від `Core`, а `Api` — від обох.
 * `tests/Api.Tests` — інтеграційні тести API.
 * `tests/Infrastructure.Tests` — тести сховища, міграцій і рядка підключення на справжньому файлі SQLite.
+* `src/Contracts` — спільні DTO запитів і відповідей Api (лабораторна 12); без посилань на інші проєкти.
+* `src/Web` — Blazor Web App, клієнт Api в режимі Interactive Server (лабораторна 12); посилається лише на `Contracts`.
+* `tests/Web.Tests` — тести клієнта Api, сторінок (bUnit), контрактів зі справжнім Api та архітектури Web.
 Згідно з домовленістю на семестр, у `Core` будуть розміщені наступні каталоги: `Core/Dto` (формати даних), `Core/Domain` (сутності з поведінкою) та `Core/Storage` (реалізації сховищ)[cite: 2].
 
 ## Команди
@@ -22,7 +25,8 @@
 * Базова публікація: `dotnet publish src/Cli -c Release -r win-x64`[cite: 1, 3]
 * HTTP API: `dotnet run --project src/Api` → http://localhost:5080/scalar/v1 (розділ «лабораторна 10»)
 * База даних API: `dotnet ef database update --project src/Infrastructure --startup-project src/Api` (розділ «лабораторна 11»)
-* Тести: `dotnet test` (Core, Infrastructure і Api; деталі й перевірка скасування — розділ «лабораторна 8»)
+* Blazor-клієнт: `dotnet run --project src/Api` і в другому терміналі `dotnet run --project src/Web` → http://localhost:5090/products (розділ «лабораторна 12»)
+* Тести: `dotnet test` (Core, Infrastructure, Api і Web; деталі й перевірка скасування — розділ «лабораторна 8»)
 * Асинхронний імпорт прайсу: `dotnet run --project src/Cli -f net10.0 -- import` або `-- --file`
 * Експорт усієї колекції в JSON: `dotnet run --project src/Cli -f net10.0 -- export` (шлях — з конфігурації, розділ «лабораторна 9»)
 
@@ -697,6 +701,7 @@ dotnet run --project src/Api
 ### 2. Чому DTO окремо від доменної сутності
 `Product` має інваріанти, ціну, статус і примітку, яких клієнту не передаємо; його внутрішні зміни не повинні міняти JSON, на який спиратиметься Blazor.
 `Api.Contracts.ProductDto` окремий і від `Core.Dto.ProductDto`: той описує формат файлу. Вхідний DTO не має `id` — його призначає сервер.
+*З лабораторної 12 DTO лежать у спільному проєкті `src/Contracts` (простір імен `Contracts`), а мапінг `Product → ProductDto` — у `Api/Endpoints/ContractMappings.cs`.*
 
 ### 3. Приклади curl
 bash:
@@ -942,6 +947,148 @@ GET /api/products/99EF6908/receipts
 4. Дані живуть після перезапуску; `Product` відновлюється через `Product.Create` (`EfCatalogStore.ToDomain`).
 5. Повторний артикул — 409 із поясненням, а не 500 з `UNIQUE`.
 6. Маршрути тижня 10 не змінилися (тест `OpenApi_DescribesAllRoutesAndStatusCodes`), змінилася реєстрація в DI.
+
+## Blazor-клієнт до Api: список, створення, редагування (лабораторна 12)
+`src/Web` — Blazor Web App (`net10.0`), окремий процес, який працює з даними **лише через HTTP** до `src/Api`.
+На Core, Infrastructure чи EF Core Web не посилається (тільки на спільні DTO `src/Contracts`), рядка підключення в нього немає.
+
+```
+Браузер ──SignalR (WebSocket /_blazor)──► Web :5090 ──HTTP + JSON──► Api :5080 ──EF Core──► SQLite (src/Api/data/app.db)
+          (лише DOM і події)              (компоненти Razor,            (валідація, бізнес-правила,
+                                           ProductsApiClient)            пошук/сортування/сторінки)
+```
+
+### Де виконується код (вибраний режим Blazor)
+Режим **Interactive Server** для всього застосунку: `@rendermode` задано один раз у `Components/App.razor` (на `Routes` і `HeadOutlet`), тому сторінки його не повторюють.
+
+| Що | Де виконується |
+|---|---|
+| Компоненти `.razor`, їхній `@code`, `EditForm` і DataAnnotations | у процесі **Web** на сервері (окремий «circuit» на кожну вкладку) |
+| `ProductsApiClient` і `HttpClient` | у процесі **Web**: запит до Api йде server-to-server |
+| Браузер | лише показує HTML і надсилає події (клік, введення) через SignalR; C#-коду в браузері немає |
+| Перевірка даних, правила (унікальний артикул), пошук, сортування, сторінки, «мало на складі» | у процесі **Api** (Core + FluentValidation) |
+
+Попередній рендер вимкнено (`new InteractiveServerRenderMode(prerender: false)`): інакше `OnInitializedAsync`/`OnParametersSetAsync`
+виконувалися б двічі (статичний HTML, потім інтерактивне з'єднання) і кожна сторінка двічі ходила б в Api.
+Чому не WebAssembly: тоді C# виконувався б у браузері, `HttpClient` робив би запити з браузера на інший origin (5090 → 5080) — і без CORS їх заблокував би браузер; більший перший завантаж.
+
+### Запуск: два процеси
+```powershell
+dotnet run --project src/Api      # термінал 1: Now listening on: http://localhost:5080
+dotnet run --project src/Web      # термінал 2: Now listening on: http://localhost:5090
+```
+Відкрити http://localhost:5090/products. Порти зафіксовано в `Properties/launchSettings.json` обох проєктів; явно — `--urls http://localhost:5080` / `--urls http://localhost:5090`.
+Порядок запуску неважливий: якщо Api ще не працює, сторінка покаже «Api недоступний…» і кнопку «Спробувати ще».
+
+| Процес | Порт | Що там |
+|---|---|---|
+| `src/Api` | 5080 | `/api/products…`, `/health`, `/scalar/v1` (Development) |
+| `src/Web` | 5090 | `/products`, `/products/new`, `/products/{id}` |
+
+### Ключі конфігурації
+| Проєкт | Ключ | Значення за замовчуванням | Навіщо |
+|---|---|---|---|
+| Web | `Api:BaseUrl` | `http://localhost:5080` | адреса Api для `AddHttpClient<ProductsApiClient>`; без неї Web не стартує з поясненням |
+| Web | `Api:TimeoutSeconds` | `10` | `HttpClient.Timeout`: Api завис — повідомлення, а не вічне «Завантаження…» |
+| Web | `Ui:LowStockThreshold` | `5` | поріг, з яким сторінка питає `GET /api/products/low-stock` для підсвітки |
+| Web | `Ui:PageSize` | `10` | записів на сторінці таблиці |
+| Api | `Cors:WebOrigin` | `http://localhost:5090` | origin, якому Api дозволяє CORS-запити |
+
+Адреса Api є лише в `src/Web/appsettings.json` — у `.razor`/`.cs` її немає (перевіряє `Web.Tests/ArchitectureTests`).
+Перевизначення без зміни файлів: змінні середовища `Api__BaseUrl`, `Cors__WebOrigin` або аргументи `--Api:BaseUrl=http://localhost:5081`.
+
+### CORS
+У `src/Api/Program.cs` — політика `web` з origin із `Cors:WebOrigin` (`AllowAnyHeader`, `AllowAnyMethod`) і `app.UseCors("web")` **перед** `MapProducts()`.
+Origin читається під час побудови `CorsOptions`, тобто з остаточної конфігурації (змінні середовища, аргументи, налаштування тестів).
+**Для Interactive Server CORS не обов'язковий:** запит робить сервер Web, а не браузер, і браузер такого запиту взагалі не бачить.
+Політика потрібна, якщо клієнт стане WebAssembly або Api викликатиме JavaScript з іншого origin. Перевірка (`curl.exe` у PowerShell):
+```powershell
+curl.exe -i -X OPTIONS http://localhost:5080/api/products -H "Origin: http://localhost:5090" -H "Access-Control-Request-Method: POST"
+```
+```
+HTTP/1.1 204 No Content
+Access-Control-Allow-Methods: POST
+Access-Control-Allow-Origin: http://localhost:5090
+```
+Для чужого origin (`-H "Origin: http://evil.test"`) заголовка `Access-Control-Allow-Origin` немає — браузер такий запит заблокує.
+
+### Сторінки і запити до Api
+| Адреса Web | Компонент | Запити до Api | Що показує |
+|---|---|---|---|
+| `/products?search=&sort=&page=` | `Pages/Products.razor` | `GET /api/products?page&pageSize&search&sort`, `GET /api/products/low-stock?threshold=5`, `DELETE /api/products/{id}` | таблиця, «Завантаження…», «Записів ще немає.», помилка з «Спробувати ще», підсвітка «мало», сторінки |
+| `/products/new` | `Pages/ProductEdit.razor` | `POST /api/products` | форма; 201 → повернення до списку з «Товар … збережено.» |
+| `/products/{id}` | `Pages/ProductEdit.razor` | `GET /api/products/{id}`, `PUT /api/products/{id}` | форма з даними; 404 → «Товар з id … не знайдено» |
+
+Код клієнта: `src/Web/Services/ProductsApiClient.cs` (типізований `HttpClient`, `System.Net.Http.Json`), моделі — `src/Web/Contracts` (`ProductModel`, `ApiResult`, `ValidationProblemResponse`, `ProductQuery`).
+`ProductModel` має ті самі обмеження, що й серверний валідатор (артикул до 50 — як у Api; у прикладі методички 32, але тоді форма відхиляла б артикули, які Api приймає).
+
+### Обробка помилок
+| Ситуація | Що бачить користувач |
+|---|---|
+| Api не запущено (відмова з'єднання) | «Api недоступний. Перевірте, чи запущено src/Api.» (у Windows — через ~4 с: `localhost` пробує IPv6 і IPv4) |
+| Api не відповів за `Api:TimeoutSeconds` | «Api не відповів за 10 с. …» |
+| 400 (`ValidationProblem`) | «Дані не пройшли перевірку.» + список `Sku: …`, а кожне повідомлення ще й під своїм полем (`ValidationMessageStore`) |
+| 404 (`/products/{id}` або товар видалили, поки його редагували) | «Товар з id «…» не знайдено (404)…» / «Товар не знайдено: можливо, його вже видалили.» |
+| 409 (зайнятий артикул) | текст бізнес-правила з `detail`: «Артикул A-100 уже використовує інший товар.» |
+| 500 та інші | «Сервер повернув 500.» (подробиць Api не віддає) |
+
+Форма перевіряється двічі: `DataAnnotationsValidator` до запиту і FluentValidation в Api після нього. Щоб показати серверні помилки, на формі є перемикач
+«Перевіряти форму до відправки» — вимкніть його, залиште артикул і одиницю порожніми, кількість `-1` і натисніть «Зберегти».
+
+![Список товарів: сортування за кількістю, підсвітка залишку менше 5](docs/lab12-products.jpg)
+
+![Помилки перевірки від Api (400) біля полів форми](docs/lab12-validation.jpg)
+
+Лог Api (Development, `Microsoft.AspNetCore.Hosting.Diagnostics: Information`) під час роботи з Web:
+```
+Request finished HTTP/1.1 GET http://localhost:5080/api/products?page=1&pageSize=10&sort=quantity - 200 - application/json
+Request finished HTTP/1.1 POST http://localhost:5080/api/products - 400 - application/problem+json
+Request finished HTTP/1.1 POST http://localhost:5080/api/products - 409 - application/problem+json
+Request finished HTTP/1.1 POST http://localhost:5080/api/products - 201 - application/json
+Request finished HTTP/1.1 PUT http://localhost:5080/api/products/C681CBC3 - 200 - application/json
+Request finished HTTP/1.1 DELETE http://localhost:5080/api/products/C681CBC3 - 204 -
+Request finished HTTP/1.1 GET http://localhost:5080/api/products/NOPE - 404 - application/problem+json
+```
+
+### Додаткові завдання
+1. **Видалення з підтвердженням без перезавантаження.** «Видалити» в рядку замінює кнопки на «Видалити A-100? [Так, видалити] [Скасувати]».
+   Після `DELETE` (204) компонент сам перечитує поточну сторінку з Api — документ не перезавантажується; якщо сторінка спорожніла, перехід на попередню.
+2. **Пошук і сортування на боці Api.** `GET /api/products?search=…&sort=…`: `sort` — `sku`, `name` або `quantity`, префікс `-` — за спаданням (`-quantity`);
+   невідоме значення — 400 з ключем `sort`. Сортує `Core/Reports/ProductPage.From(..., sortBy, descending)` (`ProductSortField`), розбирає параметр
+   `Api/Endpoints/ProductSortParser.cs`. Web лише передає параметри: клік на заголовок «Артикул/Назва/Кількість» (повторний — у зворотному порядку),
+   форма пошуку. Стан списку — у query-рядку `/products?search=кабель&sort=-quantity&page=2`, тому його можна скопіювати, а «Назад» працює.
+3. **Спільний проєкт `src/Contracts`** (`ProductDto`, `SaveProductRequest`, `PagedResponse<T>`, `ReceiveStockRequest`, `StockReceiptDto`, `ProductSortKeys`).
+   Api і Web посилаються на нього; сам він — без посилань і пакетів. Перетворення з домену — розширення `ToContract()` в `Api/Endpoints/ContractMappings.cs`
+   (назва не `ToDto`, бо в `Product` уже є свій `ToDto()` для формату файлу).
+
+   | Плюси | Мінуси |
+   |---|---|
+   | одне визначення JSON-контракту: перейменування поля ламає збірку обох сторін, а не роботу в рантаймі | Api і Web зв'язані на рівні збірки: змінити контракт — перезібрати й викласти обидва |
+   | менше дублювання, ключі сортування (`ProductSortKeys`) спільні | спокуса покласти туди логіку або посилання на Core — тоді клієнт потягне домен (стримує тест `ContractsProject_HasNoReferences`) |
+   | контрактні тести (`ApiContractTests`) використовують ті самі типи | клієнт на іншій мові чи сторонній клієнт усе одно читає OpenAPI, а не цей проєкт |
+
+   Модель форми (`Web/Contracts/ProductModel`) лишилася у Web: вона змінювана (`EditForm`), має DataAnnotations і поле `Id`, яких у контракті запиту немає.
+4. **Скасування через `CancellationTokenSource`.** `Products.razor`: кожне завантаження створює новий CTS і скасовує попередній (швидкі кліки по
+   сортуванню/сторінках не дають застарілій відповіді перезаписати новішу), `Dispose` скасовує поточний при виході зі сторінки. `ProductEdit.razor`
+   скасовує завантаження при зміні `Id` і при виході. Токен іде в `HttpClient.SendAsync`; `OperationCanceledException` від скасування сторінка
+   мовчки пропускає, а таймаут `HttpClient` перетворюється на зрозуміле повідомлення.
+
+### Тести (`tests/Web.Tests`, 46 запусків)
+* `ProductsApiClientTests` — запити, які формує клієнт (метод, адреса, query, camelCase-тіло без `id`), і переклад 200/201/400/404/409/500,
+  відмови з'єднання, таймауту та скасування (на підставному `HttpMessageHandler`).
+* `ProductsPageTests`, `ProductEditPageTests` (bUnit) — стани списку, підсвітка, сортування й пошук через Api, видалення з підтвердженням,
+  скасування попереднього запиту; форма: DataAnnotations блокує запит, помилки 400 біля полів, 409, 404, POST/PUT.
+* `ApiContractTests` — `ProductsApiClient` проти справжнього Api (`WebApplicationFactory`) і SQLite: створення → список → зміна → видалення,
+  ключі помилок 400 = властивості `ProductModel`, 409, пошук/сортування/сторінки.
+* `ArchitectureTests` — Web посилається лише на `Contracts`, немає `localhost` у `.razor`/`.cs`, `Contracts` без залежностей.
+* Api: сортування (`Get_Sorts`, 400 на `sort=price`) і CORS (дозволений origin, чужий origin, origin із конфігурації); Core: `ProductPage_Sorts`.
+
+### Самоперевірка
+1. У `.razor`/`.cs` Web немає `localhost` — адреса лише в `appsettings.json` (тест `WebSources_DoNotContainLocalhostAddresses`).
+2. `src/Web/Web.csproj` посилається тільки на `Contracts` (тести `WebProject_ReferencesOnlySharedContracts`, `WebAssembly_DoesNotReferenceInfrastructureCoreOrEf`).
+3. Товар, створений у UI, видно в Scalar (`GET /api/products?search=…`) — це та сама база Api; і навпаки.
+4. Без Api: «Api недоступний. Перевірте, чи запущено src/Api.» замість таблиці.
+5. Після перезапуску Api дані на місці (SQLite з лабораторної 11), сторінка показує їх після «Оновити».
 
 ## Мультитаргетинг (Multi-targeting)
 Проєкт налаштовано для збірки під кілька цільових фреймворків (TFM)[cite: 2]. Завдяки умовній компіляції (`#if NET10_0_OR_GREATER`), програма виводить різні дані залежно від версії[cite: 2]. 

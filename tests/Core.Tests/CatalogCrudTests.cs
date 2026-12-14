@@ -130,4 +130,26 @@ public class CatalogCrudTests
         Assert.Equal(expected, string.Join(',', result.Items.Select(p => p.Sku)));
         Assert.Equal(total, result.Total);
     }
+
+    // Лабораторна 12, додаткове завдання 2: сортування на боці Api (у Core). Нічия за полем — за артикулом.
+    [Theory]
+    [InlineData(ProductSortField.Sku, false, "SKU-BIG,SKU-LOW,SKU-MID,SKU-NEXT,SKU-TINY")]
+    [InlineData(ProductSortField.Sku, true, "SKU-TINY,SKU-NEXT,SKU-MID,SKU-LOW,SKU-BIG")]
+    [InlineData(ProductSortField.Quantity, false, "SKU-TINY,SKU-LOW,SKU-MID,SKU-NEXT,SKU-BIG")]
+    [InlineData(ProductSortField.Quantity, true, "SKU-BIG,SKU-MID,SKU-NEXT,SKU-LOW,SKU-TINY")]
+    [InlineData(ProductSortField.Name, false, "SKU-LOW,SKU-BIG,SKU-MID,SKU-TINY,SKU-NEXT")]
+    public void ProductPage_Sorts(ProductSortField field, bool descending, string expected)
+    {
+        ProductPage result = ProductPage.From(TestData.Items(), 1, 10, sortBy: field, descending: descending);
+
+        Assert.Equal(expected, string.Join(',', result.Items.Select(p => p.Sku)));
+    }
+
+    [Fact]
+    public void ProductPage_SortsBeforePaging()
+    {
+        ProductPage second = ProductPage.From(TestData.Items(), 2, 2, sortBy: ProductSortField.Quantity, descending: true);
+
+        Assert.Equal("SKU-NEXT,SKU-LOW", string.Join(',', second.Items.Select(p => p.Sku)));
+    }
 }

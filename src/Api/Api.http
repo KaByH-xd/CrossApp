@@ -6,6 +6,17 @@ GET {{host}}/health
 ### Список: сторінка й пошук
 GET {{host}}/api/products?page=1&pageSize=5&search=кабель
 
+### Лабораторна 12: сортування на боці Api (sku | name | quantity, «-» — за спаданням)
+GET {{host}}/api/products?page=1&pageSize=5&sort=-quantity
+
+### Невідоме поле сортування -> 400 (sort)
+GET {{host}}/api/products?sort=price
+
+### CORS: preflight від Web-клієнта -> 204 + Access-Control-Allow-Origin
+OPTIONS {{host}}/api/products
+Origin: http://localhost:5090
+Access-Control-Request-Method: POST
+
 ### Варіант «Склад»: дефіцит
 GET {{host}}/api/products/low-stock?threshold=5
 

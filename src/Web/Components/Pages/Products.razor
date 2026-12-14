@@ -1,0 +1,289 @@
+@page "/products"
+@implements IDisposable
+@using SortKeys = global::Contracts.ProductSortKeys
+@inject ProductsApiClient Api
+@inject NavigationManager Nav
+@inject IOptions<UiOptions> Ui
+
+@* Лабораторна 12: список товарів. Рендер-режим — Interactive Server, заданий глобально в App.razor.
+   Пошук, сортування й сторінки виконує Api (query-параметри), стан списку — в адресі сторінки. *@
+
+<PageTitle>Товари</PageTitle>
+
+<h1>Товари на складі</h1>
+
+<div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+    <a class="btn btn-primary" href="products/new">Новий товар</a>
+    <button type="button" class="btn btn-outline-secondary" @onclick="LoadAsync" disabled="@loading">Оновити</button>
+
+    <form class="d-flex gap-2 ms-auto" role="search" @onsubmit="ApplySearch" @onsubmit:preventDefault>
+        <input class="form-control" type="search" placeholder="Артикул або назва" aria-label="Пошук"
+               @bind="searchText" />
+        <button class="btn btn-outline-primary" type="submit">Знайти</button>
+        @if (!string.IsNullOrWhiteSpace(Search))
+        {
+            <button type="button" class="btn btn-link" @onclick="ClearSearch">Скинути</button>
+        }
+    </form>
+</div>
+
+@if (notice is not null)
+{
+    <div class="alert alert-success alert-dismissible" role="status">
+        @notice
+        <button type="button" class="btn-close" aria-label="Закрити" @onclick="() => notice = null"></button>
+    </div>
+}
+@if (actionError is not null)
+{
+    <div class="alert alert-warning alert-dismissible" role="alert">
+        @actionError
+        <button type="button" class="btn-close" aria-label="Закрити" @onclick="() => actionError = null"></button>
+    </div>
+}
+
+@if (error is not null)
+{
+    <div class="alert alert-danger" role="alert">
+        @error
+        <button type="button" class="btn btn-sm btn-outline-danger ms-2" @onclick="LoadAsync">Спробувати ще</button>
+    </div>
+}
+else if (listPage is null)
+{
+    <p><em>Завантаження…</em></p>
+}
+else if (listPage.Total == 0)
+{
+    <p>@(string.IsNullOrWhiteSpace(Search) ? "Записів ще немає." : $"За запитом «{Search}» нічого не знайдено.")</p>
+}
+else
+{
+    @if (listPage.Items.Any(item => lowStockIds.Contains(item.Id)))
+    {
+        <p class="small text-muted">
+            Підсвічено товари із залишком, меншим за @Ui.Value.LowStockThreshold (за даними Api /low-stock).
+        </p>
+    }
+
+    <table class="table table-hover align-middle @(loading ? "opacity-50" : null)">
+        <thead>
+            <tr>
+                <th>@SortHeader("Артикул", SortKeys.Sku)</th>
+                <th>@SortHeader("Назва", SortKeys.Name)</th>
+                <th class="text-end">@SortHeader("Кількість", SortKeys.Quantity)</th>
+                <th>Од.</th>
+                <th class="text-end">Дії</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (ProductModel item in listPage.Items)
+            {
+                bool low = lowStockIds.Contains(item.Id);
+                <tr @key="item.Id" class="@(low ? "table-warning low-stock" : null)">
+                    <td>@item.Sku</td>
+                    <td>@item.Name</td>
+                    <td class="text-end">
+                        @item.Quantity
+                        @if (low)
+                        {
+                            <span class="badge text-bg-warning ms-1">мало</span>
+                        }
+                    </td>
+                    <td>@item.Unit</td>
+                    <td class="text-end text-nowrap">
+                        @if (confirmId == item.Id)
+                        {
+                            <span class="me-2">Видалити @item.Sku?</span>
+                            <button type="button" class="btn btn-sm btn-danger confirm-delete" disabled="@deleting"
+                                    @onclick="() => DeleteAsync(item)">Так, видалити</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@deleting"
+                                    @onclick="() => confirmId = null">Скасувати</button>
+                        }
+                        else
+                        {
+                            <a class="btn btn-sm btn-outline-primary" href="@($"products/{Uri.EscapeDataString(item.Id)}")">Редагувати</a>
+                            <button type="button" class="btn btn-sm btn-outline-danger ask-delete"
+                                    @onclick="() => AskDelete(item)">Видалити</button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    <nav class="d-flex align-items-center gap-2" aria-label="Сторінки">
+        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(listPage.Page <= 1)"
+                @onclick="() => GoToPage(listPage.Page - 1)">← Попередня</button>
+        <span>Сторінка @listPage.Page з @listPage.TotalPages · знайдено @listPage.Total</span>
+        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(listPage.Page >= listPage.TotalPages)"
+                @onclick="() => GoToPage(listPage.Page + 1)">Наступна →</button>
+    </nav>
+}
+
+@code {
+    // Стан списку — у query-рядку (/products?search=..&sort=-quantity&page=2): посилання можна скопіювати,
+    // а «Назад» у браузері повертає попередній стан. Зміна параметрів не створює сторінку заново —
+    // Blazor лише передає нові значення, тому завантаження — в OnParametersSetAsync, а не в OnInitializedAsync.
+    [SupplyParameterFromQuery] public string? Search { get; set; }
+    [SupplyParameterFromQuery] public string? Sort { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] public int? PageNumber { get; set; }
+    [SupplyParameterFromQuery] public string? Saved { get; set; }
+
+    private ProductPageModel? listPage;
+    private HashSet<string> lowStockIds = [];
+    private string? error;        // список не завантажено (Api недоступний, 400, 500)
+    private string? actionError;  // не вдалося видалити — таблиця лишається
+    private string? notice;
+    private string? searchText;
+    private string? confirmId;
+    private bool loading;
+    private bool deleting;
+
+    // Додаткове завдання 4: кожне завантаження має власний CancellationTokenSource. Новий запит
+    // (інша сторінка, сортування, пошук) скасовує попередній, а вихід зі сторінки (Dispose) — поточний.
+    private CancellationTokenSource? loadCts;
+    private readonly CancellationTokenSource lifetime = new();
+
+    private int CurrentPage => PageNumber is > 0 ? PageNumber.Value : 1;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        searchText = Search;
+        confirmId = null;
+        if (!string.IsNullOrWhiteSpace(Saved))
+            notice = $"Товар {Saved} збережено.";
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        loadCts?.Cancel();
+        loadCts?.Dispose();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        loadCts = cts;
+
+        loading = true;
+        error = null;
+        try
+        {
+            var query = new ProductQuery(CurrentPage, Ui.Value.PageSize, Search, Sort);
+            Task<ProductPageModel> list = Api.ListAsync(query, cts.Token);
+            Task<IReadOnlyList<ProductModel>> low = Api.LowStockAsync(Ui.Value.LowStockThreshold, cts.Token);
+            await Task.WhenAll(list, low); // два незалежні GET паралельно
+
+            listPage = list.Result;
+            lowStockIds = low.Result.Select(p => p.Id).ToHashSet();
+
+            // Після видалення остання сторінка могла спорожніти — перейти на останню наявну.
+            if (listPage.Items.Count == 0 && listPage.Total > 0 && listPage.Page > listPage.TotalPages)
+                GoToPage(listPage.TotalPages);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // Запит скасовано новішим завантаженням або виходом зі сторінки — результат уже не потрібен.
+        }
+        catch (ApiException ex)
+        {
+            error = ex.Message;
+            listPage = null;
+        }
+        finally
+        {
+            if (ReferenceEquals(loadCts, cts))
+                loading = false;
+        }
+    }
+
+    private void ApplySearch() =>
+        Navigate(new()
+        {
+            ["search"] = string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim(),
+            ["page"] = null
+        });
+
+    private void ClearSearch()
+    {
+        searchText = null;
+        Navigate(new() { ["search"] = null, ["page"] = null });
+    }
+
+    private void GoToPage(int number) => Navigate(new() { ["page"] = number <= 1 ? null : number });
+
+    private void SortBy(string field)
+    {
+        (string current, bool descending) = CurrentSort();
+        string next = current == field && !descending ? SortKeys.Descending(field) : field;
+        Navigate(new() { ["sort"] = next == SortKeys.Sku ? null : next, ["page"] = null });
+    }
+
+    // Нова адреса в межах тієї ж сторінки: Blazor не перезавантажує документ, лише оновлює параметри.
+    private void Navigate(Dictionary<string, object?> changes)
+    {
+        changes["saved"] = null;
+        notice = null;
+        Nav.NavigateTo(Nav.GetUriWithQueryParameters(changes));
+    }
+
+    private (string Field, bool Descending) CurrentSort()
+    {
+        string sort = Sort?.Trim().ToLowerInvariant() ?? "";
+        bool descending = sort.StartsWith(SortKeys.DescendingPrefix, StringComparison.Ordinal);
+        string field = descending ? sort[SortKeys.DescendingPrefix.Length..] : sort;
+        return (field.Length == 0 ? SortKeys.Sku : field, descending);
+    }
+
+    private RenderFragment SortHeader(string title, string field) => __builder =>
+    {
+        (string current, bool descending) = CurrentSort();
+        string arrow = current != field ? "" : descending ? " ↓" : " ↑";
+        <button type="button" class="btn btn-link p-0 text-decoration-none fw-semibold sort-@field"
+                @onclick="() => SortBy(field)">@title@arrow</button>
+    };
+
+    private void AskDelete(ProductModel item)
+    {
+        confirmId = item.Id;
+        actionError = null;
+        notice = null;
+    }
+
+    // Додаткове завдання 1: видалення з підтвердженням у рядку таблиці; після DELETE список
+    // перечитується з Api в тому ж компоненті — без перезавантаження всієї сторінки.
+    private async Task DeleteAsync(ProductModel item)
+    {
+        deleting = true;
+        ApiResult result;
+        try
+        {
+            result = await Api.DeleteAsync(item.Id, lifetime.Token);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        finally
+        {
+            deleting = false;
+        }
+
+        confirmId = null;
+        if (result.Ok)
+            notice = $"Товар {item.Sku} видалено.";
+        else if (result.Status == 404)
+            notice = $"Товар {item.Sku} уже видалено раніше.";
+        else
+        {
+            actionError = $"Не вдалося видалити {item.Sku}: {result.Message}";
+            return;
+        }
+        await LoadAsync();
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+        loadCts?.Dispose();
+    }
+}

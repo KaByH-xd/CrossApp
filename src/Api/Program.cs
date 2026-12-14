@@ -1,14 +1,15 @@
 using System.Text.Encodings.Web;
-using Api.Contracts;
 using Api.Endpoints;
 using Api.Errors;
 using Api.Validation;
+using Contracts;
 using Core;
 using Core.Abstractions;
 using Core.Services;
 using FluentValidation;
 using Infrastructure;
 using Infrastructure.Persistence;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
 
@@ -52,6 +53,23 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IValidator<SaveProductRequest>, SaveProductRequestValidator>();
 builder.Services.AddSingleton<IValidator<ReceiveStockRequest>, ReceiveStockRequestValidator>();
 
+// ── Лабораторна 12: CORS для Blazor-клієнта ──
+const string WebCorsPolicy = "web";
+// Origin Web-клієнта — з конфігурації (Cors:WebOrigin), не з коду. Для Interactive Server CORS не потрібен:
+// HTTP-запит до Api робить сервер Web (server-to-server), браузер бачить лише SignalR-з'єднання з Web.
+// Політика потрібна, якщо клієнт стане WebAssembly (запити з браузера) або Api викликатиме JS з іншого origin.
+// Origin читається під час побудови CorsOptions (як і рядок підключення вище), тобто вже з остаточної
+// конфігурації: appsettings, змінна Cors__WebOrigin, аргумент --Cors:WebOrigin=... або налаштування тестів.
+builder.Services.AddCors();
+builder.Services.AddOptions<CorsOptions>().Configure<IConfiguration>((options, configuration) =>
+{
+    string webOrigin = configuration["Cors:WebOrigin"] ?? "http://localhost:5090";
+    options.AddPolicy(WebCorsPolicy, policy => policy
+        .WithOrigins(webOrigin)
+        .AllowAnyHeader()
+        .AllowAnyMethod());
+});
+
 var app = builder.Build();
 
 // Схема бази — міграціями, не EnsureCreated. У Development вони застосовуються під час запуску,
@@ -79,6 +97,8 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();            // /openapi/v1.json
     app.MapScalarApiReference(); // /scalar/v1
 }
+
+app.UseCors(WebCorsPolicy); // до маршрутів: заголовки Access-Control-* отримують і відповіді /api/products
 
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok" }));
 app.MapProducts();

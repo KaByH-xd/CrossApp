@@ -1,0 +1,207 @@
+@page "/products/new"
+@page "/products/{Id}"
+@implements IDisposable
+@using System.Reflection
+@inject ProductsApiClient Api
+@inject NavigationManager Nav
+
+@* Лабораторна 12: форма товару. Без id — POST (створення), з id — PUT (зміна).
+   Перевірка двошарова: DataAnnotations до запиту і ValidationProblem (400) від Api після нього. *@
+
+<PageTitle>@(IsNew ? "Новий товар" : "Редагування товару")</PageTitle>
+
+<h1>@(IsNew ? "Новий товар" : "Редагування товару")</h1>
+
+@if (loadError is not null)
+{
+    <div class="alert alert-danger" role="alert">@loadError</div>
+    <a class="btn btn-outline-secondary" href="products">До списку</a>
+}
+else if (model is null || editContext is null)
+{
+    <p><em>Завантаження…</em></p>
+}
+else
+{
+    <EditForm EditContext="editContext" OnSubmit="SaveAsync" FormName="product" class="col-lg-6">
+        @if (clientValidation)
+        {
+            <DataAnnotationsValidator />
+        }
+
+        @if (result is { Ok: false })
+        {
+            <div class="alert alert-danger" role="alert">
+                <div class="fw-semibold">@result.Message</div>
+                @if (result.Errors is { Count: > 0 })
+                {
+                    <ul class="mb-0 server-errors">
+                        @foreach (var (field, messages) in result.Errors)
+                        {
+                            @foreach (string message in messages)
+                            {
+                                <li>@field: @message</li>
+                            }
+                        }
+                    </ul>
+                }
+            </div>
+        }
+
+        <div class="mb-3">
+            <label for="sku" class="form-label">Артикул</label>
+            <InputText id="sku" class="form-control" @bind-Value="model.Sku" />
+            <ValidationMessage For="() => model.Sku" />
+        </div>
+        <div class="mb-3">
+            <label for="name" class="form-label">Назва</label>
+            <InputText id="name" class="form-control" @bind-Value="model.Name" />
+            <ValidationMessage For="() => model.Name" />
+        </div>
+        <div class="mb-3">
+            <label for="unit" class="form-label">Одиниця виміру</label>
+            <InputText id="unit" class="form-control" @bind-Value="model.Unit" />
+            <ValidationMessage For="() => model.Unit" />
+        </div>
+        <div class="mb-3">
+            <label for="quantity" class="form-label">Кількість на складі</label>
+            <InputNumber id="quantity" class="form-control" @bind-Value="model.Quantity"
+                         ParsingErrorMessage="Кількість має бути цілим числом." />
+            <ValidationMessage For="() => model.Quantity" />
+        </div>
+
+        <div class="form-check mb-3">
+            <input id="client-validation" class="form-check-input" type="checkbox" @bind="clientValidation" />
+            <label class="form-check-label" for="client-validation">
+                Перевіряти форму до відправки (DataAnnotations).
+                Вимкніть, щоб побачити, як показуються помилки перевірки від Api (400).
+            </label>
+        </div>
+
+        <button type="submit" class="btn btn-primary" disabled="@saving">@(saving ? "Збереження…" : "Зберегти")</button>
+        <a class="btn btn-link" href="products">Скасувати</a>
+    </EditForm>
+}
+
+@code {
+    [Parameter] public string? Id { get; set; }
+
+    private bool IsNew => string.IsNullOrEmpty(Id);
+
+    private ProductModel? model;
+    private EditContext? editContext;
+    private ValidationMessageStore? serverErrors; // помилки полів із ValidationProblem Api
+    private ApiResult? result;
+    private string? loadError;
+    private bool saving;
+    private bool clientValidation = true;
+    private CancellationTokenSource? cts;
+
+    // Один компонент обслуговує /products/new і /products/{id}. Перехід між ними (або між двома id)
+    // не створює його заново — змінюється лише параметр Id. OnInitializedAsync виконався б один раз,
+    // тому дані завантажуються в OnParametersSetAsync, який викликається при кожній зміні параметрів.
+    protected override async Task OnParametersSetAsync()
+    {
+        cts?.Cancel();
+        cts?.Dispose();
+        cts = new CancellationTokenSource();
+        CancellationToken token = cts.Token;
+
+        model = null;
+        result = null;
+        loadError = null;
+        if (IsNew)
+        {
+            Attach(new ProductModel());
+            return;
+        }
+
+        try
+        {
+            ProductModel? found = await Api.FindAsync(Id!, token);
+            if (found is null)
+                loadError = $"Товар з id «{Id}» не знайдено (404). Можливо, його вже видалили.";
+            else
+                Attach(found);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (ApiException ex)
+        {
+            loadError = ex.Message;
+        }
+    }
+
+    private void Attach(ProductModel value)
+    {
+        if (editContext is not null)
+            editContext.OnFieldChanged -= ClearServerError;
+        model = value;
+        editContext = new EditContext(value);
+        serverErrors = new ValidationMessageStore(editContext);
+        editContext.OnFieldChanged += ClearServerError;
+    }
+
+    // Користувач виправляє поле — серверна помилка цього поля вже неактуальна.
+    private void ClearServerError(object? sender, FieldChangedEventArgs e) => serverErrors?.Clear(e.FieldIdentifier);
+
+    private async Task SaveAsync()
+    {
+        if (model is null || editContext is null || serverErrors is null || saving)
+            return;
+
+        serverErrors.Clear();
+        result = null;
+        // Validate() запускає DataAnnotationsValidator, якщо він є у формі; без нього (перемикач вимкнено)
+        // помилок немає і запит іде в Api як є — тоді перевіряє лише сервер.
+        if (!editContext.Validate())
+            return;
+
+        saving = true;
+        CancellationToken token = cts?.Token ?? CancellationToken.None;
+        try
+        {
+            result = IsNew ? await Api.CreateAsync(model, token) : await Api.UpdateAsync(model, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return;
+        }
+        finally
+        {
+            saving = false;
+        }
+
+        if (result.Ok)
+        {
+            Nav.NavigateTo($"products?saved={Uri.EscapeDataString(model.Sku.Trim().ToUpperInvariant())}");
+            return;
+        }
+        ShowServerErrors(result.Errors);
+    }
+
+    // 400 від Api: ключі ValidationProblem («Sku», «Quantity»…) — назви властивостей ProductModel,
+    // тож кожне повідомлення з'являється під своїм полем (ValidationMessage) і в загальному списку.
+    private void ShowServerErrors(Dictionary<string, string[]>? errors)
+    {
+        if (errors is null || model is null || serverErrors is null || editContext is null)
+            return;
+        foreach (var (key, messages) in errors)
+        {
+            PropertyInfo? property = typeof(ProductModel).GetProperty(key,
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            if (property is not null)
+                serverErrors.Add(new FieldIdentifier(model, property.Name), messages);
+        }
+        editContext.NotifyValidationStateChanged();
+    }
+
+    public void Dispose()
+    {
+        if (editContext is not null)
+            editContext.OnFieldChanged -= ClearServerError;
+        cts?.Cancel();
+        cts?.Dispose();
+    }
+}

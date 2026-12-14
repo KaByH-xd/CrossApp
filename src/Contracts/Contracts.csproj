@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Лабораторна 12, додаткове завдання 3: DTO, якими обмінюються Api і Web по HTTP.
+    Без посилань на Core/Infrastructure і без пакетів — лише форма JSON.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Contracts</RootNamespace>
+  </PropertyGroup>
+
+</Project>
